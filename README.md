@@ -258,9 +258,9 @@ rgb = "#0088ff"          # Scanning & mining blue
 - [`default_profile.toml`](examples/default_profile.toml): Linear 1:1 profile with factory-standard values and deadbands.
 - [`combat_profile.toml`](examples/combat_profile.toml): Aggressive S-curves, tight deadbands for atmospheric and space combat (*Star Citizen*, *DCS World*), green spring, and tactical orange illumination.
 - [`elite_dangerous_profile.toml`](examples/elite_dangerous_profile.toml): Complete official profile for **Elite Dangerous**, featuring a 47mm green spring and **automatic dynamic colors per mode**:
-  - **Mode M1 — Normal Flight / Supercruise (Purple `#9d4edd`)**: Primary/secondary fire, engine boost (`Tab`), FA Off/On (`Z`), 4-way power distributor (`Up`/`Left`/`Right`/`Down`), cockpit UI panels 1-4, FSD hyperspace jump (`J`), supercruise (`K`), landing gear (`L`), cargo scoop (`Home`), ship lights (`Insert`), night vision (`Delete`), and hardpoints on `thr_sld` (`U`).
-  - **Mode M2 — Tactical Combat / Attack (Red `#ff1100`)**: Active countermeasures (Chaff, Heat Sink, Shield Cell Bank, ECM, Silent Running), subsystem targeting, and highest-threat lock.
-  - **Mode S1 — Surface Operations / Mining / SRV (Blue `#0088ff`)**: Cargo scoop deployment, mining lasers, SRV handbrake, turret mode, composition scanner, and planetary driving.
+  - **Mode M1 — Normal Flight / Supercruise (Purple `#7800B6`)**: Cockpit UI panels (`1`–`4`), 4-way power distributor (`Up`/`Left`/`Right`/`Down`), FA Off/On (`Z`), FSD hyperspace jump (`J`), supercruise (`K`), landing gear (`L`), cargo scoop (`Home`), ship lights (`Insert`), night vision (`Delete`), hardpoints on `thr_sld` (`U`), landing request macro, and native Interface 0 continuous-hold triggers/boost.
+  - **Mode M2 — Mining, FSS/DSS Exploration & SRV (Blue `#0032BB`)**: FSS scanner & DSS planet face/biological cycle (`F1`–`F4`), radar/FSS zoom, mining/collection/speed PIP macros (`2-0-4`, `4-2-0`, `2-4-0`), SRV turret/handbrake (`U`/`X`), ship recall (`LCtrl+R`), and driving assist (`Z`).
+  - **Mode S1 — Tactical Combat & Electronic Warfare (Red `#F30000`)**: Active countermeasures (Chaff `C`, Heat Sink `V`, Shield Cell Bank `B`, ECM `LCtrl+C`, Silent Running `LCtrl+S`, Field Neutraliser `LCtrl+F`), Heat Sink + SCB and High-Wake escape macros, tactical PIP presets, SLF fighter orders (`KP0`/`KP1`/`KP3`/`KP6`), subsystem targeting (`Y`/`LShift+Y`), and highest-threat lock (`H`).
 
 ---
 
@@ -355,7 +355,7 @@ x56 profile load my_profile.toml --json
 Ready-to-use sample profiles are included in the [`examples/`](examples/) directory:
 - [`default_profile.toml`](examples/default_profile.toml): Factory linear curves and standard deadbands.
 - [`combat_profile.toml`](examples/combat_profile.toml): Tight deadbands, aggressive curves for combat, and tactical orange LEDs.
-- [`elite_dangerous_profile.toml`](examples/elite_dangerous_profile.toml): Full official profile for Elite Dangerous (3 flight modes and HUD amber lighting `#ff7700`).
+- [`elite_dangerous_profile.toml`](examples/elite_dangerous_profile.toml): Full official profile for Elite Dangerous (3 flight modes and `#7800B6` / `#0032BB` / `#F30000` dynamic lighting).
 
 #### Structure of the `[programming]` table in profiles:
 TOML profiles can include the `[programming]` section to configure key assignments and macros across the three rotary switch modes (`m1`, `m2`, `s1`):

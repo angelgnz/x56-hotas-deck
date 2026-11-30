@@ -718,6 +718,11 @@ impl Drop for VirtualKeyboard {
     }
 }
 
+/// Devuelve `true` si el nombre de tecla es reconocido por el emisor `uinput`.
+pub fn is_valid_key_name(name: &str) -> bool {
+    key_name_to_code(name).is_some()
+}
+
 /// Traduce el nombre de una tecla (p. ej. `"Ctrl"`, `"F5"`, `"A"`) a su código Linux.
 fn key_name_to_code(name: &str) -> Option<u16> {
     let up = name.trim().to_ascii_uppercase();
