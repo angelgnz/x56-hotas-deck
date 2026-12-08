@@ -575,7 +575,11 @@ fn handle_doctor(json: bool) -> ExitCode {
     );
 
     if report.is_healthy() {
-        println!("Estado del sistema: 100% OPERATIVO.");
+        if report.has_warnings() {
+            println!("Estado del sistema: OPERATIVO CON ADVERTENCIAS.");
+        } else {
+            println!("Estado del sistema: 100% OPERATIVO.");
+        }
         ExitCode::SUCCESS
     } else {
         println!("Se detectaron problemas que impiden el funcionamiento óptimo sin privilegios.");

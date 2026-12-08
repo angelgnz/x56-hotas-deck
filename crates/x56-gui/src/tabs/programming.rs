@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, Key, RichText, Stroke, Ui, Vec2};
 use x56_core::{
-    catalog_for_device, parse_color, ButtonDescriptor, ButtonMonitor, CommandCell, DeviceKind,
+    catalog_for_device, ButtonDescriptor, ButtonMonitor, CommandCell, DeviceKind,
     LiveButtonsSnapshot, MacroStep, ModeSlot, ProgrammingProfile, TestTriggerStatus,
     TriggeredCommandEvent,
 };
@@ -13,8 +13,7 @@ use x56_core::{
 use crate::curve_math::LiveInputPoller;
 use crate::icons;
 use crate::theme::{
-    self, COLOR_ACCENT, COLOR_ACCENT_BORDER, COLOR_BORDER_HAIRLINE, COLOR_BORDER_STRONG,
-    COLOR_BORDER_SUBTLE, COLOR_NEGATIVE, COLOR_ON_ACCENT, COLOR_POSITIVE, COLOR_SURFACE_HIGHEST,
+    self, COLOR_BORDER_SUBTLE, COLOR_NEGATIVE, COLOR_POSITIVE, COLOR_SURFACE_HIGHEST,
     COLOR_SURFACE_LOWEST, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY,
     COLOR_WARNING, FONT_BODY, FONT_HEADING, FONT_META, FONT_SMALL, RADIUS_CONTROL, SPACE_LG,
     SPACE_MD, SPACE_SM, SPACE_XS,
@@ -25,8 +24,8 @@ const CHASSIS_FILL: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1d);
 const CHASSIS_WELL: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
 const CONTROL_BASE: Color32 = Color32::from_rgb(0x22, 0x22, 0x26);
 const CONTROL_CAP: Color32 = Color32::from_rgb(0x2b, 0x2b, 0x30);
-const CONTROL_BEVEL: Color32 = Color32::from_rgb(0x36, 0x36, 0x3c);
-const CONTROL_HAIRLINE: Color32 = Color32::from_rgb(0x3f, 0x3f, 0x46);
+const CONTROL_BEVEL: Color32 = Color32::from_rgb(0x40, 0x44, 0x4d);
+const CONTROL_HAIRLINE: Color32 = Color32::from_rgb(0x52, 0x58, 0x64);
 
 /// Filter categories for the button mapping catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -138,6 +137,7 @@ pub(crate) struct InteractionMap<'a> {
     pub profile: &'a ProgrammingProfile,
     pub mode: ModeSlot,
     pub highlighted_ids: Option<&'a HashSet<String>>,
+    pub accent: theme::AccentPalette,
 }
 
 impl InteractionMap<'_> {
@@ -240,7 +240,7 @@ impl ProgrammingTab {
         self.editing_button_id = None;
         self.pending_keys.clear();
         self.pending_name.clear();
-        self.status_message = Some((x56_core::t!("prog-profile-synced"), false));
+        self.status_message = None;
     }
 
     /// Returns a copy of the active programming profile.
@@ -623,9 +623,9 @@ impl ProgrammingTab {
         &mut self,
         ui: &mut Ui,
         monitor: &ButtonMonitor,
-        snapshot: &LiveButtonsSnapshot,
+        _snapshot: &LiveButtonsSnapshot,
     ) {
-        theme::subcard_frame().show(ui, |ui| {
+        ui.vertical(|ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(SPACE_XS, SPACE_XS);
@@ -673,71 +673,8 @@ impl ProgrammingTab {
 
                 ui.add_space(SPACE_XS);
 
-                // Rotary mode detents: M1 / M2 / S1 with optional 6px LED color dot
-                for slot in ModeSlot::ALL {
-                    let is_sel = self.selected_mode == slot;
-                    let bindings = self.profile.bindings_for(slot);
-                    let led_col = bindings
-                        .rgb_for(self.selected_device)
-                        .or_else(|| bindings.rgb_for(DeviceKind::Stick))
-                        .and_then(|hex| parse_color(hex).ok())
-                        .map(|c| Color32::from_rgb(c.r, c.g, c.b));
-
-                    let detent_label = if led_col.is_some() {
-                        format!("  {}", slot.as_str())
-                    } else {
-                        slot.as_str().to_string()
-                    };
-
-                    let resp = theme::mode_detent(ui, &detent_label, is_sel)
-                        .on_hover_text(slot.localized_description());
-                    if let Some(dot_col) = led_col {
-                        if ui.is_rect_visible(resp.rect) {
-                            let dot_pos = egui::pos2(resp.rect.min.x + 11.0, resp.rect.center().y);
-                            ui.painter().circle_filled(dot_pos, 3.0, dot_col);
-                        }
-                    }
-                    if resp.clicked() {
-                        self.selected_mode = slot;
-                        self.follow_hardware_mode = false;
-                        self.editing_button_id = None;
-                    }
-                }
-
-                // Sync dial toggle
-                let sync_label = if self.follow_hardware_mode {
-                    x56_core::t!("prog-sync-hw-on")
-                } else {
-                    x56_core::t!("prog-sync-hw-off")
-                };
-                if theme::segmented_button(ui, &sync_label, self.follow_hardware_mode)
-                    .on_hover_text(x56_core::t!("prog-sync-hw-tooltip"))
-                    .clicked()
-                {
-                    self.follow_hardware_mode = !self.follow_hardware_mode;
-                    if self.follow_hardware_mode {
-                        self.selected_mode = snapshot.active_mode;
-                    }
-                }
-
-                ui.add_space(SPACE_XS);
-
-                // uinput router semantic status / toggle
-                let uinput_ready = monitor.uinput_available();
-                if !uinput_ready {
-                    let router_text = format!(
-                        "{}: {}",
-                        x56_core::t!("prog-router-uinput"),
-                        x56_core::t!("prog-router-offline")
-                    );
-                    theme::status_dot(ui, COLOR_NEGATIVE, 8.0);
-                    ui.label(
-                        RichText::new(router_text)
-                            .color(COLOR_TEXT_MUTED)
-                            .size(FONT_META),
-                    )
-                    .on_hover_text(x56_core::t!("sidebar-uinput-offline-tooltip"));
-                } else {
+                // uinput pause/resume toggle (sidebar reports router availability)
+                if monitor.uinput_available() {
                     let is_active = monitor.is_active();
                     let dot_col = if is_active {
                         COLOR_POSITIVE
@@ -749,8 +686,8 @@ impl ProgrammingTab {
                     } else {
                         x56_core::t!("prog-uinput-paused-short")
                     };
-                    theme::status_dot(ui, dot_col, 8.0);
-                    if theme::ghost_button(ui, &toggle_lbl)
+                    theme::status_dot(ui, dot_col, 7.0);
+                    if theme::secondary_button(ui, &toggle_lbl)
                         .on_hover_text(x56_core::t!("prog-uinput-toggle-tooltip"))
                         .clicked()
                     {
@@ -772,6 +709,8 @@ impl ProgrammingTab {
                     self.show_test_window = true;
                 }
             });
+            ui.add_space(SPACE_XS);
+            ui.separator();
         });
     }
 
@@ -791,7 +730,7 @@ impl ProgrammingTab {
                 } else {
                     (COLOR_WARNING, x56_core::t!("prog-hook-no-usb"))
                 };
-                theme::status_dot(ui, dot_col, 8.0);
+                theme::status_dot(ui, dot_col, 7.0);
                 ui.label(
                     RichText::new(status_txt)
                         .color(COLOR_TEXT_SECONDARY)
@@ -801,7 +740,7 @@ impl ProgrammingTab {
 
             ui.add_space(SPACE_SM);
 
-            theme::subcard_frame().show(ui, |ui| {
+            theme::inset_well_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
@@ -812,7 +751,7 @@ impl ProgrammingTab {
                     if let Some(ref det) = self.last_detected_button {
                         ui.label(
                             RichText::new(det)
-                                .color(COLOR_ACCENT)
+                                .color(theme::accent(ui).solid)
                                 .size(FONT_SMALL)
                                 .monospace(),
                         );
@@ -843,11 +782,11 @@ impl ProgrammingTab {
                         .on_hover_text(tip);
                     }
                 });
-            });
 
-            ui.add_space(SPACE_SM);
+                ui.add_space(SPACE_XS);
+                ui.separator();
+                ui.add_space(SPACE_XS);
 
-            ui.columns(3, |cols| {
                 let state_val = if self.last_state_down {
                     x56_core::t!("prog-monitor-val-down")
                 } else {
@@ -866,10 +805,9 @@ impl ProgrammingTab {
                     (x56_core::t!("prog-monitor-state"), state_val),
                 ];
 
-                for (idx, (label, val)) in items.into_iter().enumerate() {
-                    theme::subcard_frame().show(&mut cols[idx], |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.vertical(|ui| {
+                ui.columns(3, |cols| {
+                    for (idx, (label, val)) in items.into_iter().enumerate() {
+                        cols[idx].vertical(|ui| {
                             ui.label(RichText::new(label).color(COLOR_TEXT_MUTED).size(FONT_META));
                             ui.label(
                                 RichText::new(val)
@@ -878,8 +816,8 @@ impl ProgrammingTab {
                                     .monospace(),
                             );
                         });
-                    });
-                }
+                    }
+                });
             });
         });
     }
@@ -989,6 +927,7 @@ impl ProgrammingTab {
                     profile: &self.profile,
                     mode: self.selected_mode,
                     highlighted_ids: None,
+                    accent: theme::accent(ui),
                 };
 
                 match self.selected_device {
@@ -1036,7 +975,7 @@ impl ProgrammingTab {
                                     ui.label(
                                         RichText::new(mapped_str)
                                             .color(if is_assigned {
-                                                COLOR_ACCENT
+                                                theme::accent(ui).solid
                                             } else {
                                                 COLOR_TEXT_SECONDARY
                                             })
@@ -1084,11 +1023,12 @@ impl ProgrammingTab {
 
     #[inline]
     fn schematic_control_style(
+        accent: theme::AccentPalette,
         st: InteractState,
         is_assigned: bool,
     ) -> (Color32, Color32, Color32) {
         match st {
-            InteractState::Pressed => (COLOR_ACCENT, COLOR_ACCENT, COLOR_ON_ACCENT),
+            InteractState::Pressed => (accent.solid, accent.solid, accent.on_solid),
             InteractState::Hovered => (
                 COLOR_SURFACE_HIGHEST,
                 COLOR_TEXT_PRIMARY,
@@ -1097,7 +1037,7 @@ impl ProgrammingTab {
             InteractState::Idle => (
                 CONTROL_BASE,
                 if is_assigned {
-                    COLOR_ACCENT_BORDER
+                    accent.border
                 } else {
                     CONTROL_HAIRLINE
                 },
@@ -1112,6 +1052,7 @@ impl ProgrammingTab {
         rect: egui::Rect,
         im: &InteractionMap,
     ) {
+        let act = im.accent;
         let s = rect.width() / 1180.0;
         let stroke_w = (1.2 * s).max(1.0);
         let outline = Stroke::new(stroke_w, CONTROL_HAIRLINE);
@@ -1157,6 +1098,7 @@ impl ProgrammingTab {
         // POV 1 (8-way)
         Self::draw_dpad(
             painter,
+            act,
             p(0.330, 0.242),
             0.30 * s,
             im.dir4(
@@ -1177,6 +1119,7 @@ impl ProgrammingTab {
         // Button A
         Self::draw_circular_button(
             painter,
+            act,
             p(0.415, 0.138),
             0.32 * s,
             im.get("stick_btn_a"),
@@ -1188,6 +1131,7 @@ impl ProgrammingTab {
         // Hat 1
         Self::draw_dpad(
             painter,
+            act,
             p(0.525, 0.121),
             0.30 * s,
             im.dir4(
@@ -1208,7 +1152,8 @@ impl ProgrammingTab {
         // Button B
         Self::draw_circular_button(
             painter,
-            p(0.670, 0.072),
+            act,
+            p(0.662, 0.106),
             0.30 * s,
             im.get("stick_btn_b"),
             im.is_assigned("stick_btn_b"),
@@ -1219,6 +1164,7 @@ impl ProgrammingTab {
         // Hat 2
         Self::draw_dpad(
             painter,
+            act,
             p(0.630, 0.285),
             0.30 * s,
             im.dir4(
@@ -1239,6 +1185,7 @@ impl ProgrammingTab {
         // Primary trigger
         Self::draw_stick_trigger(
             painter,
+            act,
             p(0.500, 0.420),
             s,
             im.get("stick_trigger"),
@@ -1248,6 +1195,7 @@ impl ProgrammingTab {
         // Button C (ministick push)
         Self::draw_circular_button(
             painter,
+            act,
             p(0.440, 0.560),
             0.28 * s,
             im.get("stick_btn_c"),
@@ -1259,6 +1207,7 @@ impl ProgrammingTab {
         // Pinkie lever
         Self::draw_stick_pinkie_lever(
             painter,
+            act,
             p(0.500, 0.700),
             s,
             im.get("stick_pinkie"),
@@ -1268,6 +1217,7 @@ impl ProgrammingTab {
         // Button D
         Self::draw_circular_button(
             painter,
+            act,
             p(0.570, 0.840),
             0.28 * s,
             im.get("stick_btn_d"),
@@ -1280,13 +1230,15 @@ impl ProgrammingTab {
     /// Draws the Stick primary trigger with live mechanical travel offset.
     fn draw_stick_trigger(
         painter: &egui::Painter,
+        accent: theme::AccentPalette,
         center: egui::Pos2,
         s: f32,
         st: InteractState,
         is_assigned: bool,
     ) {
         let is_pressed = st == InteractState::Pressed;
-        let (fill_col, stroke_col, text_col) = Self::schematic_control_style(st, is_assigned);
+        let (fill_col, stroke_col, text_col) =
+            Self::schematic_control_style(accent, st, is_assigned);
         let guard_w = 68.0 * s;
         let guard_h = 36.0 * s;
 
@@ -1322,7 +1274,7 @@ impl ProgrammingTab {
             egui::pos2(center.x, blade_y),
             egui::Align2::CENTER_CENTER,
             "TRG",
-            egui::FontId::monospace((14.0 * s).max(8.5)),
+            egui::FontId::monospace((14.0 * s).max(10.0)),
             text_col,
         );
     }
@@ -1330,13 +1282,15 @@ impl ProgrammingTab {
     /// Draws the Stick pinkie lever with live mechanical travel offset.
     fn draw_stick_pinkie_lever(
         painter: &egui::Painter,
+        accent: theme::AccentPalette,
         center: egui::Pos2,
         s: f32,
         st: InteractState,
         is_assigned: bool,
     ) {
         let is_pressed = st == InteractState::Pressed;
-        let (fill_col, stroke_col, text_col) = Self::schematic_control_style(st, is_assigned);
+        let (fill_col, stroke_col, text_col) =
+            Self::schematic_control_style(accent, st, is_assigned);
         let lever_w = 64.0 * s;
         let lever_h = 26.0 * s;
 
@@ -1361,7 +1315,7 @@ impl ProgrammingTab {
             egui::pos2(center.x, lever_y),
             egui::Align2::CENTER_CENTER,
             "PNK",
-            egui::FontId::monospace((14.0 * s).max(8.5)),
+            egui::FontId::monospace((14.0 * s).max(10.0)),
             text_col,
         );
     }
@@ -1372,6 +1326,7 @@ impl ProgrammingTab {
         rect: egui::Rect,
         im: &InteractionMap,
     ) {
+        let act = im.accent;
         let s = rect.width() / 1180.0;
         let stroke_w = (1.2 * s).max(1.0);
         let outline = Stroke::new(stroke_w, CONTROL_HAIRLINE);
@@ -1420,6 +1375,7 @@ impl ProgrammingTab {
         let sc_center = p(138.0, 208.8);
         Self::draw_scroll_wheel(
             painter,
+            act,
             sc_center,
             0.38 * s,
             im.dir2("thr_scroll_fwd", "thr_scroll_bck"),
@@ -1430,6 +1386,7 @@ impl ProgrammingTab {
         let k1_center = p(235.1, 210.8);
         Self::draw_double_toggle_k1(
             painter,
+            act,
             k1_center,
             0.38 * s,
             im.dir2("thr_k1_up", "thr_k1_down"),
@@ -1439,6 +1396,7 @@ impl ProgrammingTab {
         // 3. Grip circular buttons I and H
         Self::draw_circular_button(
             painter,
+            act,
             p(484.6, 184.6),
             0.29 * s,
             im.get("thr_btn_i"),
@@ -1448,6 +1406,7 @@ impl ProgrammingTab {
         );
         Self::draw_circular_button(
             painter,
+            act,
             p(594.6, 184.6),
             0.29 * s,
             im.get("thr_btn_h"),
@@ -1459,6 +1418,7 @@ impl ProgrammingTab {
         // 4. Upper rotaries F and G
         Self::draw_circular_button(
             painter,
+            act,
             p(745.0, 118.0),
             0.40 * s,
             im.get("thr_rty_f_push"),
@@ -1468,6 +1428,7 @@ impl ProgrammingTab {
         );
         Self::draw_circular_button(
             painter,
+            act,
             p(745.0, 272.0),
             0.40 * s,
             im.get("thr_rty_g_push"),
@@ -1480,6 +1441,7 @@ impl ProgrammingTab {
         let sld_on = im.get("thr_sld") == InteractState::Pressed;
         Self::draw_horizontal_slider_sld(
             painter,
+            act,
             p(594.0, 290.0),
             0.40 * s,
             im.get("thr_sld"),
@@ -1490,6 +1452,7 @@ impl ProgrammingTab {
         // 6. Square thumb button E
         Self::draw_square_button(
             painter,
+            act,
             p(581.6, 391.6),
             0.29 * s,
             im.get("thr_btn_e"),
@@ -1500,6 +1463,7 @@ impl ProgrammingTab {
         // 7. Hat 3
         Self::draw_dpad(
             painter,
+            act,
             p(694.7, 394.7),
             0.31 * s,
             im.dir4("thr_h3_up", "thr_h3_right", "thr_h3_down", "thr_h3_left"),
@@ -1510,6 +1474,7 @@ impl ProgrammingTab {
         // 8. Hat 4
         Self::draw_dpad(
             painter,
+            act,
             p(647.7, 509.7),
             0.31 * s,
             im.dir4("thr_h4_up", "thr_h4_right", "thr_h4_down", "thr_h4_left"),
@@ -1520,6 +1485,7 @@ impl ProgrammingTab {
         // 9. Right toggle column: TGL 4..1
         Self::draw_circular_double_toggle(
             painter,
+            act,
             p(1035.0, 262.0),
             0.34 * s,
             im.dir2("thr_sw_13", "thr_sw_14"),
@@ -1531,6 +1497,7 @@ impl ProgrammingTab {
         );
         Self::draw_circular_double_toggle(
             painter,
+            act,
             p(938.0, 352.0),
             0.34 * s,
             im.dir2("thr_sw_11", "thr_sw_12"),
@@ -1542,6 +1509,7 @@ impl ProgrammingTab {
         );
         Self::draw_circular_double_toggle(
             painter,
+            act,
             p(1035.0, 472.0),
             0.34 * s,
             im.dir2("thr_sw_9", "thr_sw_10"),
@@ -1553,6 +1521,7 @@ impl ProgrammingTab {
         );
         Self::draw_circular_double_toggle(
             painter,
+            act,
             p(938.0, 562.0),
             0.34 * s,
             im.dir2("thr_sw_7", "thr_sw_8"),
@@ -1566,6 +1535,7 @@ impl ProgrammingTab {
         // 10. Bottom row switches: SW 1..6
         Self::draw_circular_double_toggle(
             painter,
+            act,
             p(345.0, 685.0),
             0.36 * s,
             im.dir2("thr_sw_1", "thr_sw_2"),
@@ -1577,6 +1547,7 @@ impl ProgrammingTab {
         );
         Self::draw_circular_double_toggle(
             painter,
+            act,
             p(545.0, 685.0),
             0.36 * s,
             im.dir2("thr_sw_3", "thr_sw_4"),
@@ -1588,6 +1559,7 @@ impl ProgrammingTab {
         );
         Self::draw_circular_double_toggle(
             painter,
+            act,
             p(745.0, 685.0),
             0.36 * s,
             im.dir2("thr_sw_5", "thr_sw_6"),
@@ -1603,6 +1575,7 @@ impl ProgrammingTab {
     #[allow(clippy::too_many_arguments)]
     fn draw_circular_double_toggle(
         painter: &egui::Painter,
+        accent: theme::AccentPalette,
         center: egui::Pos2,
         s: f32,
         d: Dir2Interact,
@@ -1617,7 +1590,8 @@ impl ProgrammingTab {
         let is_up = d.up == InteractState::Pressed;
         let is_down = d.down == InteractState::Pressed;
         let is_neutral = !is_up && !is_down;
-        let (fill_col, border_col, text_col) = Self::schematic_control_style(d.any(), any_assigned);
+        let (fill_col, border_col, text_col) =
+            Self::schematic_control_style(accent, d.any(), any_assigned);
 
         let r_outer = 144.0 * s;
         let r_dish = 120.0 * s;
@@ -1651,7 +1625,7 @@ impl ProgrammingTab {
             Stroke::new(
                 (4.5 * s).max(2.0),
                 if !is_neutral {
-                    COLOR_ACCENT
+                    accent.solid
                 } else {
                     CONTROL_BEVEL
                 },
@@ -1660,7 +1634,7 @@ impl ProgrammingTab {
 
         // Top directional indicator
         let top_y = center.y - 100.0 * s;
-        let (_, top_stroke_col, top_txt_col) = Self::schematic_control_style(d.up, ass_up);
+        let (_, top_stroke_col, top_txt_col) = Self::schematic_control_style(accent, d.up, ass_up);
         let top_stroke = Stroke::new(sw, top_stroke_col);
 
         if is_numbered {
@@ -1670,7 +1644,7 @@ impl ProgrammingTab {
                 egui::pos2(center.x + 22.0 * s, top_y + 14.0 * s),
             ];
             let tri_fill = if is_up {
-                COLOR_ACCENT
+                accent.solid
             } else {
                 Color32::TRANSPARENT
             };
@@ -1679,7 +1653,7 @@ impl ProgrammingTab {
                 egui::pos2(center.x, top_y + 2.0 * s),
                 egui::Align2::CENTER_CENTER,
                 top_num,
-                egui::FontId::monospace((18.5 * s).max(8.0)),
+                egui::FontId::monospace((18.5 * s).max(10.0)),
                 top_txt_col,
             );
         } else {
@@ -1689,7 +1663,7 @@ impl ProgrammingTab {
                 egui::pos2(center.x + 18.0 * s, top_y + 6.0 * s),
             ];
             let tri_fill = if is_up {
-                COLOR_ACCENT
+                accent.solid
             } else {
                 Color32::TRANSPARENT
             };
@@ -1698,7 +1672,8 @@ impl ProgrammingTab {
 
         // Bottom directional indicator
         let bot_y = center.y + 100.0 * s;
-        let (_, bot_stroke_col, bot_txt_col) = Self::schematic_control_style(d.down, ass_down);
+        let (_, bot_stroke_col, bot_txt_col) =
+            Self::schematic_control_style(accent, d.down, ass_down);
         let bot_stroke = Stroke::new(sw, bot_stroke_col);
 
         if is_numbered {
@@ -1708,7 +1683,7 @@ impl ProgrammingTab {
                 egui::pos2(center.x + 22.0 * s, bot_y - 14.0 * s),
             ];
             let tri_fill = if is_down {
-                COLOR_ACCENT
+                accent.solid
             } else {
                 Color32::TRANSPARENT
             };
@@ -1717,7 +1692,7 @@ impl ProgrammingTab {
                 egui::pos2(center.x, bot_y - 2.0 * s),
                 egui::Align2::CENTER_CENTER,
                 bot_num,
-                egui::FontId::monospace((18.5 * s).max(8.0)),
+                egui::FontId::monospace((18.5 * s).max(10.0)),
                 bot_txt_col,
             );
         } else {
@@ -1727,7 +1702,7 @@ impl ProgrammingTab {
                 egui::pos2(center.x + 18.0 * s, bot_y - 6.0 * s),
             ];
             let tri_fill = if is_down {
-                COLOR_ACCENT
+                accent.solid
             } else {
                 Color32::TRANSPARENT
             };
@@ -1748,9 +1723,9 @@ impl ProgrammingTab {
         painter.circle_stroke(knob_pos, r_knob, Stroke::new(sw, border_col));
 
         let knob_font_sz = if center_label.len() <= 2 {
-            (20.0 * s).max(8.0)
+            (20.0 * s).max(10.0)
         } else {
-            (16.5 * s).max(7.5)
+            (16.5 * s).max(9.5)
         };
         painter.text(
             knob_pos,
@@ -1762,8 +1737,10 @@ impl ProgrammingTab {
     }
 
     /// Draws a circular push button (I, H, F, G, A, B, C, D) in anodized graphite.
+    #[allow(clippy::too_many_arguments)]
     fn draw_circular_button(
         painter: &egui::Painter,
+        accent: theme::AccentPalette,
         center: egui::Pos2,
         s: f32,
         st: InteractState,
@@ -1772,7 +1749,8 @@ impl ProgrammingTab {
         is_large: bool,
     ) {
         let is_pressed = st == InteractState::Pressed;
-        let (fill_col, stroke_col, text_col) = Self::schematic_control_style(st, is_assigned);
+        let (fill_col, stroke_col, text_col) =
+            Self::schematic_control_style(accent, st, is_assigned);
         let r_bezel = 132.0 * s;
         let r_well = 110.0 * s;
         let r_cap = if is_pressed { 84.0 * s } else { 90.0 * s };
@@ -1794,14 +1772,14 @@ impl ProgrammingTab {
             painter.circle_filled(
                 egui::pos2(center.x, center.y - r_cap * 0.62),
                 (6.0 * s).max(2.0),
-                COLOR_ACCENT,
+                accent.solid,
             );
         }
 
         let font_sz = if is_large {
-            (52.0 * s).max(9.0)
+            (52.0 * s).max(10.5)
         } else {
-            (48.0 * s).max(8.5)
+            (48.0 * s).max(10.0)
         };
         painter.text(
             egui::pos2(center.x, center.y + 1.5 * s),
@@ -1815,6 +1793,7 @@ impl ProgrammingTab {
     /// Draws the square thumb button E in anodized graphite.
     fn draw_square_button(
         painter: &egui::Painter,
+        accent: theme::AccentPalette,
         center: egui::Pos2,
         s: f32,
         st: InteractState,
@@ -1822,7 +1801,8 @@ impl ProgrammingTab {
         letter: &str,
     ) {
         let is_pressed = st == InteractState::Pressed;
-        let (fill_col, stroke_col, text_col) = Self::schematic_control_style(st, is_assigned);
+        let (fill_col, stroke_col, text_col) =
+            Self::schematic_control_style(accent, st, is_assigned);
         let half_chassis = 126.0 * s;
         let half_well = 102.0 * s;
         let half_cap = if is_pressed { 76.0 * s } else { 82.0 * s };
@@ -1863,7 +1843,7 @@ impl ProgrammingTab {
             painter.circle_filled(
                 egui::pos2(center.x, center.y - half_cap * 0.62),
                 (6.0 * s).max(2.0),
-                COLOR_ACCENT,
+                accent.solid,
             );
         }
 
@@ -1871,7 +1851,7 @@ impl ProgrammingTab {
             egui::pos2(center.x, center.y + 1.5 * s),
             egui::Align2::CENTER_CENTER,
             letter,
-            egui::FontId::monospace((48.0 * s).max(8.5)),
+            egui::FontId::monospace((48.0 * s).max(10.0)),
             text_col,
         );
     }
@@ -1879,6 +1859,7 @@ impl ProgrammingTab {
     /// Draws the scroll wheel SC without idle neon decorations.
     fn draw_scroll_wheel(
         painter: &egui::Painter,
+        accent: theme::AccentPalette,
         center: egui::Pos2,
         s: f32,
         d: Dir2Interact,
@@ -1886,7 +1867,8 @@ impl ProgrammingTab {
     ) {
         let (ass_up, ass_down) = assigned;
         let any_assigned = ass_up || ass_down;
-        let (fill_col, border_col, text_col) = Self::schematic_control_style(d.any(), any_assigned);
+        let (fill_col, border_col, text_col) =
+            Self::schematic_control_style(accent, d.any(), any_assigned);
         let sw = (1.8 * s).max(1.0);
 
         let w = 164.0 * s;
@@ -1901,7 +1883,7 @@ impl ProgrammingTab {
         );
 
         // Top / bottom scroll arrows
-        let (_, up_col, _) = Self::schematic_control_style(d.up, ass_up);
+        let (_, up_col, _) = Self::schematic_control_style(accent, d.up, ass_up);
         let top_arrow = vec![
             egui::pos2(center.x, center.y - 136.0 * s),
             egui::pos2(center.x - 15.0 * s, center.y - 114.0 * s),
@@ -1910,14 +1892,14 @@ impl ProgrammingTab {
         painter.add(egui::Shape::convex_polygon(
             top_arrow,
             if d.up == InteractState::Pressed {
-                COLOR_ACCENT
+                accent.solid
             } else {
                 Color32::TRANSPARENT
             },
             Stroke::new(sw, up_col),
         ));
 
-        let (_, dn_col, _) = Self::schematic_control_style(d.down, ass_down);
+        let (_, dn_col, _) = Self::schematic_control_style(accent, d.down, ass_down);
         let bot_arrow = vec![
             egui::pos2(center.x, center.y + 136.0 * s),
             egui::pos2(center.x - 15.0 * s, center.y + 114.0 * s),
@@ -1926,7 +1908,7 @@ impl ProgrammingTab {
         painter.add(egui::Shape::convex_polygon(
             bot_arrow,
             if d.down == InteractState::Pressed {
-                COLOR_ACCENT
+                accent.solid
             } else {
                 Color32::TRANSPARENT
             },
@@ -1955,7 +1937,7 @@ impl ProgrammingTab {
         for i in -5..=5 {
             let ry = center.y + (i as f32) * 16.0 * s;
             let line_col = if i == 0 && d.any() == InteractState::Pressed {
-                COLOR_ACCENT
+                accent.solid
             } else {
                 CONTROL_HAIRLINE
             };
@@ -1986,7 +1968,7 @@ impl ProgrammingTab {
             center,
             egui::Align2::CENTER_CENTER,
             "SC",
-            egui::FontId::monospace((18.0 * s).max(8.0)),
+            egui::FontId::monospace((18.0 * s).max(10.0)),
             text_col,
         );
     }
@@ -1994,6 +1976,7 @@ impl ProgrammingTab {
     /// Draws the vertical rocker toggle K1 with live handle travel.
     fn draw_double_toggle_k1(
         painter: &egui::Painter,
+        accent: theme::AccentPalette,
         center: egui::Pos2,
         s: f32,
         d: Dir2Interact,
@@ -2004,7 +1987,8 @@ impl ProgrammingTab {
         let is_up = d.up == InteractState::Pressed;
         let is_down = d.down == InteractState::Pressed;
         let is_neutral = !is_up && !is_down;
-        let (fill_col, border_col, text_col) = Self::schematic_control_style(d.any(), any_assigned);
+        let (fill_col, border_col, text_col) =
+            Self::schematic_control_style(accent, d.any(), any_assigned);
         let sw = (1.8 * s).max(1.0);
 
         let w = 166.0 * s;
@@ -2018,7 +2002,7 @@ impl ProgrammingTab {
             egui::StrokeKind::Inside,
         );
 
-        let (_, top_col, _) = Self::schematic_control_style(d.up, ass_up);
+        let (_, top_col, _) = Self::schematic_control_style(accent, d.up, ass_up);
         let top_arrow = vec![
             egui::pos2(center.x, center.y - 140.0 * s),
             egui::pos2(center.x - 13.0 * s, center.y - 122.0 * s),
@@ -2027,7 +2011,7 @@ impl ProgrammingTab {
         painter.add(egui::Shape::convex_polygon(
             top_arrow,
             if is_up {
-                COLOR_ACCENT
+                accent.solid
             } else {
                 Color32::TRANSPARENT
             },
@@ -2056,7 +2040,7 @@ impl ProgrammingTab {
             Stroke::new(
                 (4.0 * s).max(2.0),
                 if !is_neutral {
-                    COLOR_ACCENT
+                    accent.solid
                 } else {
                     CONTROL_BEVEL
                 },
@@ -2086,11 +2070,11 @@ impl ProgrammingTab {
             h_pos,
             egui::Align2::CENTER_CENTER,
             "K1",
-            egui::FontId::monospace((19.0 * s).max(8.0)),
+            egui::FontId::monospace((19.0 * s).max(10.0)),
             text_col,
         );
 
-        let (_, bot_col, _) = Self::schematic_control_style(d.down, ass_down);
+        let (_, bot_col, _) = Self::schematic_control_style(accent, d.down, ass_down);
         let bot_arrow = vec![
             egui::pos2(center.x, center.y + 140.0 * s),
             egui::pos2(center.x - 13.0 * s, center.y + 122.0 * s),
@@ -2099,7 +2083,7 @@ impl ProgrammingTab {
         painter.add(egui::Shape::convex_polygon(
             bot_arrow,
             if is_down {
-                COLOR_ACCENT
+                accent.solid
             } else {
                 Color32::TRANSPARENT
             },
@@ -2110,13 +2094,15 @@ impl ProgrammingTab {
     /// Draws the horizontal two-position slider SLD with live mechanical travel.
     fn draw_horizontal_slider_sld(
         painter: &egui::Painter,
+        accent: theme::AccentPalette,
         center: egui::Pos2,
         s: f32,
         st: InteractState,
         is_assigned: bool,
         is_on: bool,
     ) {
-        let (fill_col, border_col, text_col) = Self::schematic_control_style(st, is_assigned);
+        let (fill_col, border_col, text_col) =
+            Self::schematic_control_style(accent, st, is_assigned);
         let sw = (1.8 * s).max(1.0);
         let sld_rect = egui::Rect::from_center_size(center, egui::vec2(256.0 * s, 162.0 * s));
         painter.rect_filled(sld_rect, 34.0 * s, CHASSIS_FILL);
@@ -2149,7 +2135,7 @@ impl ProgrammingTab {
             ],
             Stroke::new(
                 (4.5 * s).max(2.0),
-                if is_on { COLOR_ACCENT } else { CONTROL_BEVEL },
+                if is_on { accent.solid } else { CONTROL_BEVEL },
             ),
         );
 
@@ -2176,7 +2162,7 @@ impl ProgrammingTab {
             h_pos,
             egui::Align2::CENTER_CENTER,
             "SLD",
-            egui::FontId::monospace((19.0 * s).max(8.0)),
+            egui::FontId::monospace((19.0 * s).max(10.0)),
             text_col,
         );
     }
@@ -2184,6 +2170,7 @@ impl ProgrammingTab {
     /// Draws a 4-way D-pad / castle hat (H3, H4, POV, H1, H2) in anodized graphite.
     fn draw_dpad(
         painter: &egui::Painter,
+        accent: theme::AccentPalette,
         center: egui::Pos2,
         s: f32,
         d: Dir4Interact,
@@ -2192,7 +2179,8 @@ impl ProgrammingTab {
     ) {
         let (ass_up, ass_right, ass_down, ass_left) = assigned;
         let any_assigned = ass_up || ass_right || ass_down || ass_left;
-        let (fill_col, rim_col, text_col) = Self::schematic_control_style(d.any(), any_assigned);
+        let (fill_col, rim_col, text_col) =
+            Self::schematic_control_style(accent, d.any(), any_assigned);
         let sw = (1.8 * s).max(1.0);
 
         let r_rim = 162.0 * s;
@@ -2226,9 +2214,9 @@ impl ProgrammingTab {
         let arrow_size = 18.0 * s;
 
         let draw_dir_arrow = |pts: Vec<egui::Pos2>, st: InteractState, is_ass: bool| {
-            let (_, st_col, _) = Self::schematic_control_style(st, is_ass);
+            let (_, st_col, _) = Self::schematic_control_style(accent, st, is_ass);
             let fill = if st == InteractState::Pressed {
-                COLOR_ACCENT
+                accent.solid
             } else {
                 Color32::TRANSPARENT
             };
@@ -2311,7 +2299,7 @@ impl ProgrammingTab {
             center,
             egui::Align2::CENTER_CENTER,
             label,
-            egui::FontId::monospace((24.0 * s).max(8.0)),
+            egui::FontId::monospace((24.0 * s).max(10.0)),
             text_col,
         );
     }
@@ -2679,37 +2667,31 @@ impl ProgrammingTab {
         let catalog = catalog_for_device(self.selected_device);
         let q = self.search_query.trim().to_lowercase();
 
-        let mut displayed_count = 0;
-
-        for btn in &catalog {
-            if !q.is_empty() {
-                let loc_name = localized_node_name_by_id(&btn.id, btn.label).to_lowercase();
-                let matches_id = btn.id.to_lowercase().contains(&q);
-                let matches_label = btn.label.to_lowercase().contains(&q) || loc_name.contains(&q);
-                let matches_code = format!("{:#06x}", btn.evdev_code).contains(&q);
-                let matches_assigned = self
-                    .profile
-                    .get_cell(self.selected_mode, &btn.id)
-                    .is_some_and(|c| {
-                        c.name.to_lowercase().contains(&q)
-                            || c.keys_display().to_lowercase().contains(&q)
-                    });
-
-                if !matches_id && !matches_label && !matches_code && !matches_assigned {
-                    continue;
+        let filtered: Vec<&ButtonDescriptor> = catalog
+            .iter()
+            .filter(|btn| {
+                if !q.is_empty() {
+                    let loc_name = localized_node_name_by_id(&btn.id, btn.label).to_lowercase();
+                    let matches_id = btn.id.to_lowercase().contains(&q);
+                    let matches_label =
+                        btn.label.to_lowercase().contains(&q) || loc_name.contains(&q);
+                    let matches_code = format!("{:#06x}", btn.evdev_code).contains(&q);
+                    let matches_assigned = self
+                        .profile
+                        .get_cell(self.selected_mode, &btn.id)
+                        .is_some_and(|c| {
+                            c.name.to_lowercase().contains(&q)
+                                || c.keys_display().to_lowercase().contains(&q)
+                        });
+                    if !matches_id && !matches_label && !matches_code && !matches_assigned {
+                        return false;
+                    }
                 }
-            }
+                self.matches_category(&btn.id)
+            })
+            .collect();
 
-            if !self.matches_category(&btn.id) {
-                continue;
-            }
-
-            displayed_count += 1;
-            self.render_mapping_card(ui, monitor, snapshot, btn);
-            ui.add_space(SPACE_XS);
-        }
-
-        if displayed_count == 0 {
+        if filtered.is_empty() {
             theme::card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
@@ -2722,7 +2704,24 @@ impl ProgrammingTab {
                     ui.add_space(SPACE_LG);
                 });
             });
+            return;
         }
+
+        theme::card_frame()
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (idx, btn) in filtered.iter().enumerate() {
+                    if idx > 0 {
+                        ui.painter().hline(
+                            ui.available_rect_before_wrap().x_range(),
+                            ui.cursor().top(),
+                            Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+                        );
+                    }
+                    self.render_mapping_card(ui, monitor, snapshot, btn);
+                }
+            });
     }
 
     fn matches_category(&self, id: &str) -> bool {
@@ -2757,7 +2756,7 @@ impl ProgrammingTab {
         }
     }
 
-    /// Signature 2-row mapping card.
+    /// Compact dense mapping row inside the list container (expands inline when editing).
     fn render_mapping_card(
         &mut self,
         ui: &mut Ui,
@@ -2771,55 +2770,59 @@ impl ProgrammingTab {
 
         let cell_opt = self.profile.get_cell(self.selected_mode, &btn.id).cloned();
 
-        let border_stroke = if is_editing {
-            Stroke::new(1.0, COLOR_ACCENT)
-        } else if is_physically_pressed {
-            Stroke::new(1.0, COLOR_POSITIVE)
-        } else if is_hovered {
-            Stroke::new(1.0, COLOR_BORDER_STRONG)
+        if is_editing {
+            let act = theme::accent(ui);
+            let frame_resp = theme::inset_well_frame()
+                .stroke(Stroke::new(1.0, act.border))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    self.render_inline_edit_controls(ui, monitor, btn);
+                });
+            if frame_resp.response.hovered() {
+                self.hovered_button_id = Some(btn.id.clone());
+            }
+            return;
+        }
+
+        let btn_label = localized_node_name_by_id(&btn.id, btn.label);
+        let ev_str = if btn.evdev_code != 0 {
+            format!("{:#06x}", btn.evdev_code)
         } else {
-            Stroke::new(1.0, COLOR_BORDER_HAIRLINE)
+            "ABS_HAT0".to_string()
         };
 
-        let frame_resp = theme::subcard_frame().stroke(border_stroke).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        let row_fill = if is_physically_pressed {
+            theme::accent(ui).soft
+        } else if is_hovered {
+            crate::theme::COLOR_SURFACE_HIGH
+        } else {
+            Color32::TRANSPARENT
+        };
 
-            if is_editing {
-                self.render_inline_edit_controls(ui, monitor, btn);
-            } else {
-                let btn_label = localized_node_name_by_id(&btn.id, btn.label);
-                let ev_str = if btn.evdev_code != 0 {
-                    format!("{:#06x}", btn.evdev_code)
-                } else {
-                    "ABS_HAT0".to_string()
-                };
+        let frame_resp = egui::Frame::new()
+            .fill(row_fill)
+            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+            .inner_margin(egui::Margin::symmetric(6, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().button_padding = Vec2::new(8.0, 3.0);
+                ui.spacing_mut().interact_size.y = 26.0;
 
-                // Row 1: Button label + optional pressed dot + right-aligned quiet mono code
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(&btn_label)
-                            .color(COLOR_TEXT_PRIMARY)
-                            .size(FONT_BODY),
-                    );
-                    if is_physically_pressed {
-                        theme::status_dot(ui, COLOR_POSITIVE, 8.0);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(ev_str)
-                                .color(COLOR_TEXT_MUTED)
-                                .size(FONT_META)
-                                .monospace(),
-                        );
-                    });
-                });
-
-                ui.add_space(SPACE_XS);
-
-                // Row 2: Left = recessed keycaps + action name (or muted Unassigned);
-                // Right = uniform compact Test / Edit / Clear actions.
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(SPACE_XS, SPACE_XS);
+
+                    if is_physically_pressed {
+                        theme::status_dot(ui, COLOR_POSITIVE, 7.0);
+                    }
+
+                    let name_resp = ui.label(
+                        RichText::new(&btn_label)
+                            .color(COLOR_TEXT_PRIMARY)
+                            .size(FONT_SMALL),
+                    );
+                    name_resp.on_hover_text(format!("{} · {}", btn.id, ev_str));
+
+                    ui.add_space(SPACE_XS);
 
                     if let Some(c) = cell_opt.as_ref().filter(|c| c.is_assigned()) {
                         if c.is_sequence() {
@@ -2839,24 +2842,31 @@ impl ProgrammingTab {
                                 );
                             }
                         } else {
-                            for k in &c.keys {
+                            for (idx, k) in c.keys.iter().enumerate() {
+                                if idx > 0 {
+                                    ui.label(
+                                        RichText::new("+")
+                                            .color(COLOR_TEXT_MUTED)
+                                            .size(FONT_META)
+                                            .monospace(),
+                                    );
+                                }
                                 theme::keycap(ui, k);
                             }
                         }
 
                         if !c.name.trim().is_empty() {
-                            ui.add_space(SPACE_XS);
                             ui.label(
                                 RichText::new(&c.name)
                                     .color(COLOR_TEXT_SECONDARY)
-                                    .size(FONT_SMALL),
+                                    .size(FONT_META),
                             );
                         }
                     } else {
                         ui.label(
                             RichText::new(unassigned_label())
                                 .color(COLOR_TEXT_MUTED)
-                                .size(FONT_SMALL),
+                                .size(FONT_META),
                         );
                     }
 
@@ -2864,7 +2874,7 @@ impl ProgrammingTab {
                         ui.spacing_mut().item_spacing = Vec2::new(SPACE_XS, SPACE_XS);
 
                         if cell_opt.as_ref().is_some_and(|c| c.is_assigned())
-                            && theme::ghost_button(ui, &x56_core::t!("prog-card-clear"))
+                            && theme::ghost_button(ui, icons::X)
                                 .on_hover_text(x56_core::t!("prog-card-clear-tooltip"))
                                 .clicked()
                         {
@@ -2905,9 +2915,10 @@ impl ProgrammingTab {
                             }
                         }
 
-                        if theme::ghost_button(ui, &x56_core::t!("prog-card-test"))
-                            .on_hover_text(x56_core::t!("prog-card-test-tooltip"))
-                            .clicked()
+                        if cell_opt.as_ref().is_some_and(|c| c.is_assigned())
+                            && theme::secondary_button(ui, &x56_core::t!("prog-card-test"))
+                                .on_hover_text(x56_core::t!("prog-card-test-tooltip"))
+                                .clicked()
                         {
                             if let Some(c) = cell_opt.as_ref().filter(|c| c.is_assigned()) {
                                 match monitor.test_cell(c) {
@@ -2940,20 +2951,11 @@ impl ProgrammingTab {
                                         ));
                                     }
                                 }
-                            } else {
-                                self.status_message = Some((
-                                    x56_core::t!(
-                                        "prog-card-unassigned-err",
-                                        "label" => &btn_label
-                                    ),
-                                    true,
-                                ));
                             }
                         }
                     });
                 });
-            }
-        });
+            });
 
         if frame_resp.response.hovered() {
             self.hovered_button_id = Some(btn.id.clone());
@@ -2982,10 +2984,11 @@ impl ProgrammingTab {
                     .size(FONT_BODY),
                 );
                 ui.add_space(SPACE_SM);
-                theme::status_dot(ui, COLOR_ACCENT, 6.0);
+                let act_col = theme::accent(ui).solid;
+                theme::status_dot(ui, act_col, 6.0);
                 ui.label(
                     RichText::new(x56_core::t!("prog-editor-capturing"))
-                        .color(COLOR_ACCENT)
+                        .color(act_col)
                         .size(FONT_META),
                 );
             });
@@ -3111,7 +3114,7 @@ impl ProgrammingTab {
                             ui,
                             &x56_core::t!("prog-test-hw-mode"),
                             snapshot.active_mode.as_str(),
-                            COLOR_ACCENT,
+                            theme::accent(ui).solid,
                         );
                         ui.add_space(SPACE_MD);
                         let is_active = monitor.is_active();
@@ -3184,7 +3187,7 @@ impl ProgrammingTab {
                                             );
                                             ui.label(
                                                 RichText::new(ev.mode.as_str())
-                                                    .color(COLOR_ACCENT)
+                                                    .color(theme::accent(ui).solid)
                                                     .size(FONT_META)
                                                     .monospace(),
                                             );
@@ -3554,13 +3557,13 @@ pub(crate) fn get_device_schematic_nodes(kind: DeviceKind) -> Vec<SchematicNode>
                 is_rect: false,
                 rect_size: Vec2::ZERO,
             },
-            // 4. Button B (cx = 0.670, cy = 0.072)
+            // 4. Button B (cx = 0.662, cy = 0.106)
             SchematicNode {
                 id: "stick_btn_b",
                 short_label: "B",
                 full_name: "Botón B (Lateral Pulgar)",
-                norm_x: 0.670,
-                norm_y: 0.072,
+                norm_x: 0.662,
+                norm_y: 0.106,
                 radius: 22.0,
                 is_rect: false,
                 rect_size: Vec2::ZERO,

@@ -56,7 +56,7 @@ impl CalibrateTab {
 
         ui.add_space(theme::SPACE_MD);
 
-        theme::subcard_frame().show(ui, |ui| {
+        theme::inset_well_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
 
             ui.horizontal(|ui| {
@@ -138,14 +138,16 @@ impl CalibrateTab {
 
         if let Some(ref res) = self.results {
             ui.add_space(theme::SPACE_MD);
-            theme::subcard_frame().show(ui, |ui| {
+            theme::inset_well_frame().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 theme::section_heading(ui, &x56_core::t!("cal-results-heading"));
                 ui.add_space(theme::SPACE_SM);
 
                 for (idx, r) in res.iter().enumerate() {
                     if idx > 0 {
-                        ui.add_space(theme::SPACE_SM);
+                        ui.add_space(theme::SPACE_XS);
+                        ui.separator();
+                        ui.add_space(theme::SPACE_XS);
                     }
                     ui.label(
                         RichText::new(&r.axis_name)

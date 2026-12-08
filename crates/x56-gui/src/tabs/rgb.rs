@@ -461,22 +461,6 @@ impl RgbTab {
 
         ui.horizontal_wrapped(|ui| {
             theme::section_heading(ui, &x56_core::t!("rgb-title"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .checkbox(
-                        &mut self.follow_hardware_mode,
-                        RichText::new(x56_core::t!("rgb-follow-hw"))
-                            .color(theme::COLOR_TEXT_SECONDARY)
-                            .size(theme::FONT_SMALL),
-                    )
-                    .on_hover_text(x56_core::t!("rgb-follow-hw-tooltip"))
-                    .changed()
-                    && self.follow_hardware_mode
-                {
-                    self.selected_mode = RgbModeScope::from_slot(snap.active_mode);
-                    self.load_picker_from_selection(profile);
-                }
-            });
         });
 
         ui.add_space(theme::SPACE_XS);
@@ -659,15 +643,16 @@ impl RgbTab {
 
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
+            let act = theme::accent(ui);
             let (fill, stroke) = if is_selected {
                 (
                     theme::COLOR_SURFACE_HIGH,
                     Stroke::new(
                         1.0,
                         if resp.hovered() {
-                            theme::COLOR_ACCENT
+                            act.solid
                         } else {
-                            theme::COLOR_ACCENT_BORDER
+                            act.border
                         },
                     ),
                 )
@@ -757,30 +742,34 @@ impl RgbTab {
             let title_pos = egui::pos2(text_left, rect.min.y + pad);
             painter.galley(title_pos, title_galley.clone(), theme::COLOR_TEXT_PRIMARY);
 
-            if is_hw_active {
+            let hw_w = if is_hw_active {
                 let hw_galley = painter.layout_no_wrap(
                     "HW".to_string(),
                     FontId::monospace(theme::FONT_META),
                     theme::COLOR_POSITIVE,
                 );
-                let hw_pos = egui::pos2(text_right - hw_galley.size().x, rect.min.y + pad + 1.0);
+                let hw_w = hw_galley.size().x;
+                let hw_pos = egui::pos2(text_right - hw_w, rect.min.y + pad + 1.0);
                 painter.galley(hw_pos, hw_galley, theme::COLOR_POSITIVE);
+                hw_w + 8.0
             } else {
-                let desc_max_w =
-                    (text_right - (title_pos.x + title_galley.size().x + 6.0)).max(0.0);
-                if desc_max_w > 24.0 {
-                    let desc_galley = painter.layout(
-                        mode_desc.to_string(),
-                        FontId::proportional(theme::FONT_META),
-                        theme::COLOR_TEXT_SECONDARY,
-                        desc_max_w,
-                    );
-                    let desc_pos = egui::pos2(
-                        title_pos.x + title_galley.size().x + 6.0,
-                        rect.min.y + pad + 2.0,
-                    );
-                    painter.galley(desc_pos, desc_galley, theme::COLOR_TEXT_SECONDARY);
-                }
+                0.0
+            };
+
+            let desc_max_w =
+                (text_right - hw_w - (title_pos.x + title_galley.size().x + 6.0)).max(0.0);
+            if desc_max_w > 24.0 {
+                let desc_galley = painter.layout(
+                    mode_desc.to_string(),
+                    FontId::proportional(theme::FONT_META),
+                    theme::COLOR_TEXT_SECONDARY,
+                    desc_max_w,
+                );
+                let desc_pos = egui::pos2(
+                    title_pos.x + title_galley.size().x + 6.0,
+                    rect.min.y + pad + 2.0,
+                );
+                painter.galley(desc_pos, desc_galley, theme::COLOR_TEXT_SECONDARY);
             }
 
             let hex_summary = if stick_hex.eq_ignore_ascii_case(&thr_hex) {
@@ -814,15 +803,16 @@ impl RgbTab {
 
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
+            let act = theme::accent(ui);
             let (fill, stroke) = if is_selected {
                 (
                     theme::COLOR_SURFACE_HIGH,
                     Stroke::new(
                         1.0,
                         if resp.hovered() {
-                            theme::COLOR_ACCENT
+                            act.solid
                         } else {
-                            theme::COLOR_ACCENT_BORDER
+                            act.border
                         },
                     ),
                 )
@@ -910,9 +900,13 @@ impl RgbTab {
         profile: &mut ProgrammingProfile,
         monitor: &ButtonMonitor,
     ) -> bool {
-        let mut save_requested = false;
-
-        let mode_label = self.selected_mode.label();
+        let mode_label = match self.selected_mode.as_slot() {
+            Some(slot) => match profile.bindings_for(slot).name.as_deref() {
+                Some(custom) => format!("{} · {}", slot.as_str(), custom),
+                None => self.selected_mode.label(),
+            },
+            None => self.selected_mode.label(),
+        };
         theme::section_heading(
             ui,
             &x56_core::t!("rgb-color-picker-heading", "mode" => &mode_label),
@@ -957,6 +951,8 @@ impl RgbTab {
         });
 
         ui.add_space(theme::SPACE_LG);
+        let slider_w = ui.available_width().max(120.0);
+        ui.spacing_mut().slider_width = slider_w;
 
         let rgb = self.current_rgb_color();
         let mut r_u8 = rgb.r;
@@ -1011,26 +1007,17 @@ impl RgbTab {
         ui.add_space(theme::SPACE_LG);
 
         let mode_short = self.selected_mode.localized_short_label();
-        ui.horizontal_wrapped(|ui| {
-            let apply_lbl = x56_core::t!("rgb-apply-to", "mode" => &mode_short);
-            if theme::primary_button(ui, &apply_lbl)
+        let apply_lbl = x56_core::t!("rgb-apply-to", "mode" => &mode_short);
+        ui.horizontal(|ui| {
+            if theme::secondary_button(ui, &apply_lbl)
                 .on_hover_text(x56_core::t!("rgb-apply-tooltip"))
                 .clicked()
             {
                 self.apply_color(profile, monitor);
             }
-
-            let save_lbl = x56_core::t!("rgb-save-to-toml");
-            if theme::secondary_button(ui, &save_lbl)
-                .on_hover_text(x56_core::t!("rgb-save-tooltip"))
-                .clicked()
-            {
-                self.apply_color(profile, monitor);
-                save_requested = true;
-            }
         });
 
-        save_requested
+        false
     }
 
     fn render_presets(
@@ -1065,60 +1052,64 @@ impl RgbTab {
             (x56_core::t!("rgb-preset-off"), 0x00, 0x00, 0x00),
         ];
 
-        for (name, r, g, b) in presets {
+        let act = theme::accent(ui);
+        for (idx, (name, r, g, b)) in presets.into_iter().enumerate() {
+            if idx > 0 {
+                ui.painter().hline(
+                    ui.available_rect_before_wrap().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0, theme::COLOR_BORDER_SUBTLE),
+                );
+            }
             let is_match = current_rgb.r == r && current_rgb.g == g && current_rgb.b == b;
             let w = ui.available_width();
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 
             if ui.is_rect_visible(rect) {
                 let painter = ui.painter();
-                let (fill, stroke) = if is_match {
-                    (
-                        theme::COLOR_ACCENT_SOFT,
-                        Stroke::new(1.0, theme::COLOR_ACCENT_BORDER),
-                    )
+                let fill = if is_match {
+                    act.soft
                 } else if resp.hovered() {
-                    (
-                        theme::COLOR_SURFACE_HIGH,
-                        Stroke::new(1.0, theme::COLOR_BORDER_STRONG),
-                    )
+                    theme::COLOR_SURFACE_HIGH
                 } else {
-                    (
-                        theme::COLOR_SURFACE_LOW,
-                        Stroke::new(1.0, theme::COLOR_BORDER_HAIRLINE),
-                    )
+                    Color32::TRANSPARENT
                 };
 
-                painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_CONTROL), fill);
-                painter.rect_stroke(
-                    rect,
-                    CornerRadius::same(theme::RADIUS_CONTROL),
-                    stroke,
-                    egui::StrokeKind::Inside,
-                );
+                if fill != Color32::TRANSPARENT {
+                    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_CONTROL), fill);
+                }
 
                 let pad = theme::SPACE_SM;
                 let swatch_rect = egui::Rect::from_min_size(
-                    egui::pos2(rect.min.x + pad, rect.center().y - 10.0),
-                    Vec2::splat(20.0),
+                    egui::pos2(rect.min.x + pad, rect.center().y - 9.0),
+                    Vec2::splat(18.0),
                 );
                 painter.rect_filled(
                     swatch_rect,
-                    CornerRadius::same(theme::RADIUS_KEYCAP),
+                    CornerRadius::same(2),
                     Color32::from_rgb(r, g, b),
                 );
+                let border_col = if r.max(g).max(b) < 40 {
+                    Color32::from_rgb(0x56, 0x5d, 0x69)
+                } else {
+                    theme::COLOR_BORDER_STRONG
+                };
                 painter.rect_stroke(
                     swatch_rect,
-                    CornerRadius::same(theme::RADIUS_KEYCAP),
-                    Stroke::new(1.0, theme::COLOR_BORDER_HAIRLINE),
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, border_col),
                     egui::StrokeKind::Inside,
                 );
 
                 let name_galley = painter.layout_no_wrap(
                     name,
                     FontId::proportional(theme::FONT_SMALL),
-                    theme::COLOR_TEXT_PRIMARY,
+                    if is_match {
+                        theme::COLOR_TEXT_PRIMARY
+                    } else {
+                        theme::COLOR_TEXT_SECONDARY
+                    },
                 );
                 painter.galley(
                     egui::pos2(
@@ -1136,7 +1127,7 @@ impl RgbTab {
                     theme::COLOR_TEXT_MUTED,
                 );
                 let right_edge = if is_match {
-                    rect.max.x - pad - 14.0
+                    rect.max.x - pad - 18.0
                 } else {
                     rect.max.x - pad
                 };
@@ -1150,10 +1141,18 @@ impl RgbTab {
                 );
 
                 if is_match {
-                    painter.circle_filled(
-                        egui::pos2(rect.max.x - pad - 4.0, rect.center().y),
-                        3.5,
-                        theme::COLOR_ACCENT,
+                    let check_g = painter.layout_no_wrap(
+                        "✓".to_string(),
+                        FontId::monospace(theme::FONT_META),
+                        act.solid,
+                    );
+                    painter.galley(
+                        egui::pos2(
+                            rect.max.x - pad - check_g.size().x,
+                            rect.center().y - check_g.size().y * 0.5,
+                        ),
+                        check_g,
+                        act.solid,
                     );
                 }
             }
@@ -1161,7 +1160,6 @@ impl RgbTab {
             if resp.clicked() {
                 self.set_preset(r, g, b, profile, monitor);
             }
-            ui.add_space(theme::SPACE_XS);
         }
 
         ui.add_space(theme::SPACE_SM);
