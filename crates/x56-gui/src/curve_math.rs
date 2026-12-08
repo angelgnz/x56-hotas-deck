@@ -26,12 +26,8 @@ pub enum CurveType {
 }
 
 impl CurveType {
-    pub const ALL: [CurveType; 4] = [
-        CurveType::Linear,
-        CurveType::SCurve,
-        CurveType::Exponential,
-        CurveType::Bezier,
-    ];
+    pub const HARDWARE: [CurveType; 3] =
+        [CurveType::Linear, CurveType::SCurve, CurveType::Exponential];
 
     pub fn label(&self) -> String {
         match self {

@@ -304,9 +304,6 @@ impl CurvesTab {
         let live_state = poller.get_state();
 
         self.render_hardware_telemetry_bar(ui);
-        ui.add_space(theme::SPACE_SM);
-
-        self.render_axis_selection_subbar(ui);
         ui.add_space(theme::SPACE_MD);
 
         let two_col_mode = viewport_w >= 840.0;
@@ -371,7 +368,7 @@ impl CurvesTab {
             });
     }
 
-    /// Top device bar: segmented Stick / Throttle switcher separated cleanly from quiet hardware metadata.
+    /// Unified top device + axis strip: single card housing Stick/Throttle switcher, USB telemetry, and axis buttons.
     fn render_hardware_telemetry_bar(&mut self, ui: &mut Ui) {
         theme::card_frame()
             .inner_margin(Margin::symmetric(
@@ -481,20 +478,10 @@ impl CurvesTab {
                         );
                     });
                 });
-            });
-    }
 
-    /// Axis selection sub-bar: segmented buttons per device axis + quiet curve profile metadata.
-    fn render_axis_selection_subbar(&mut self, ui: &mut Ui) {
-        theme::card_frame()
-            .inner_margin(Margin::symmetric(
-                theme::SPACE_MD as i8,
-                theme::SPACE_SM as i8,
-            ))
-            .show(ui, |ui| {
-                let inner_w = ui.available_width().max(100.0);
-                ui.set_max_width(inner_w);
-                ui.set_width(inner_w);
+                ui.add_space(theme::SPACE_XS);
+                ui.separator();
+                ui.add_space(theme::SPACE_XS);
 
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(theme::SPACE_XS, theme::SPACE_XS);
@@ -562,14 +549,6 @@ impl CurvesTab {
                             self.read_from_hardware();
                         }
                     }
-
-                    ui.add_space(theme::SPACE_SM);
-                    ui.label(
-                        RichText::new(self.params.curve_type.polynomial_badge())
-                            .color(theme::COLOR_TEXT_MUTED)
-                            .size(theme::FONT_META)
-                            .monospace(),
-                    );
                 });
             });
     }
@@ -590,23 +569,10 @@ impl CurvesTab {
             } else {
                 x56_core::t!("curves-transfer-short")
             };
-            let live_readout = format!(
-                "IN {:+5.1}%  OUT {:+5.1}%",
-                live_in * 100.0,
-                live_out * 100.0
-            );
 
             ui.horizontal(|ui| {
                 ui.set_width(inner_w);
                 theme::section_heading(ui, &title);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(&live_readout)
-                            .color(theme::COLOR_TEXT_SECONDARY)
-                            .size(theme::FONT_META)
-                            .monospace(),
-                    );
-                });
             });
 
             ui.add_space(theme::SPACE_XS);
@@ -639,10 +605,10 @@ impl CurvesTab {
 
                 painter.rect_filled(rect, 0.0, theme::COLOR_SURFACE_LOWEST);
 
-                let pad_left = 48.0;
+                let pad_left = 54.0;
                 let pad_right = 24.0;
                 let pad_top = 12.0;
-                let pad_bottom = 24.0;
+                let pad_bottom = 26.0;
                 let plot_rect = Rect::from_min_max(
                     Pos2::new(rect.min.x + pad_left, rect.min.y + pad_top),
                     Pos2::new(rect.max.x - pad_right, rect.max.y - pad_bottom),
@@ -718,9 +684,20 @@ impl CurvesTab {
                         stroke,
                     );
                     let lbl = format_tick_pct(gx);
+                    let (x_pos, x_align) = if (gx - x_min).abs() < 1e-6 {
+                        (
+                            Pos2::new(px.x + 2.0, plot_rect.max.y + 14.0),
+                            egui::Align2::LEFT_CENTER,
+                        )
+                    } else {
+                        (
+                            Pos2::new(px.x, plot_rect.max.y + 14.0),
+                            egui::Align2::CENTER_CENTER,
+                        )
+                    };
                     painter.text(
-                        Pos2::new(px.x, plot_rect.max.y + 12.0),
-                        egui::Align2::CENTER_CENTER,
+                        x_pos,
+                        x_align,
                         &lbl,
                         FontId::monospace(theme::FONT_META),
                         theme::COLOR_TEXT_MUTED,
@@ -743,7 +720,7 @@ impl CurvesTab {
                     );
                     let lbl = format_tick_pct(gy);
                     painter.text(
-                        Pos2::new(plot_rect.min.x - 6.0, py.y),
+                        Pos2::new(plot_rect.min.x - 8.0, py.y),
                         egui::Align2::RIGHT_CENTER,
                         &lbl,
                         FontId::monospace(theme::FONT_META),
@@ -831,7 +808,7 @@ impl CurvesTab {
                     5.0,
                 );
 
-                // 5. Single clean 2.2px calibrated Instrument Cyan curve
+                // 5. Single clean 2.2px curve in active mode-LED accent
                 let plot_pts = self.params.generate_plot_points(is_bipolar, 140);
                 let polyline: Vec<Pos2> = plot_pts
                     .into_iter()
@@ -839,7 +816,7 @@ impl CurvesTab {
                     .collect();
                 painter.add(egui::Shape::line(
                     polyline,
-                    Stroke::new(2.2, theme::COLOR_ACCENT),
+                    Stroke::new(2.2, theme::accent(ui).solid),
                 ));
 
                 // 6. Live operating point: 1px crosshair guides + single 4px positive dot
@@ -874,74 +851,62 @@ impl CurvesTab {
         });
     }
 
-    fn render_single_telemetry_card(
+    fn render_single_telemetry_cell(
         ui: &mut Ui,
         col_w: f32,
         title: &str,
         main_val: &str,
         sub_val: &str,
     ) {
-        ui.set_max_width(col_w);
-        theme::card_frame()
-            .inner_margin(Margin::same(theme::SPACE_MD as i8))
-            .show(ui, |ui| {
-                let inner_w = ui.available_width().max(40.0);
-                ui.set_max_width(inner_w);
-                ui.set_width(inner_w);
-                ui.set_min_height(64.0);
-
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(title)
-                            .color(theme::COLOR_TEXT_MUTED)
-                            .size(theme::FONT_META),
-                    )
-                    .truncate(),
-                );
-                ui.add_space(theme::SPACE_XS);
-                let figure_size = if inner_w >= 115.0 {
-                    theme::FONT_FIGURE
-                } else {
-                    20.0
-                };
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(main_val)
-                            .color(theme::COLOR_TEXT_PRIMARY)
-                            .size(figure_size)
-                            .monospace(),
-                    )
-                    .truncate(),
-                );
-                ui.add_space(theme::SPACE_XS);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(sub_val)
-                            .color(theme::COLOR_TEXT_SECONDARY)
-                            .size(theme::FONT_META)
-                            .monospace(),
-                    )
-                    .truncate(),
-                );
-            });
+        let inner_w = col_w.max(40.0);
+        ui.vertical(|ui| {
+            ui.set_max_width(inner_w);
+            ui.set_width(inner_w);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(title)
+                        .color(theme::COLOR_TEXT_MUTED)
+                        .size(theme::FONT_META),
+                )
+                .truncate(),
+            );
+            ui.add_space(theme::SPACE_XS);
+            let figure_size = if inner_w >= 115.0 {
+                theme::FONT_FIGURE
+            } else {
+                20.0
+            };
+            ui.add(
+                egui::Label::new(
+                    RichText::new(main_val)
+                        .color(theme::COLOR_TEXT_PRIMARY)
+                        .size(figure_size)
+                        .monospace(),
+                )
+                .truncate(),
+            );
+            ui.add_space(theme::SPACE_XS);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(sub_val)
+                        .color(theme::COLOR_TEXT_SECONDARY)
+                        .size(theme::FONT_META)
+                        .monospace(),
+                )
+                .truncate(),
+            );
+        });
     }
 
-    /// Four equal-width/equal-height telemetry stat cards in neutral primary text.
+    /// Unified 4-cell hardware telemetry readout strip with 1px hairline column dividers.
     fn render_telemetry_cards(&self, ui: &mut Ui, live_state: &LiveAxesState) {
         let (live_in, raw_adc) = self.current_live_input(live_state);
         let live_out = self.params.evaluate(live_in);
         let comp_rate = self.params.compression_rate(live_in);
 
         let avail_w = ui.available_width();
-        let use_four_cols = avail_w >= 640.0;
-        let col_w = if use_four_cols {
-            ((avail_w - theme::SPACE_SM * 3.0) / 4.0).floor().max(80.0)
-        } else if avail_w >= 280.0 {
-            ((avail_w - theme::SPACE_SM) * 0.5).floor().max(80.0)
-        } else {
-            avail_w.max(80.0)
-        };
-        let is_wide_card = col_w >= 165.0;
+        let use_four_cols = avail_w >= 560.0;
+        let is_wide_card = avail_w >= 680.0;
 
         let title_0 = if is_wide_card {
             x56_core::t!("curves-stat-raw")
@@ -964,10 +929,32 @@ impl CurvesTab {
             x56_core::t!("curves-stat-gain-short")
         };
 
-        let in_pct = format!("{:+5.1}", live_in * 100.0);
-        let out_pct = format!("{:+5.1}", live_out * 100.0);
+        let live_in_disp = if live_in.abs() < 0.0005 { 0.0 } else { live_in };
+        let live_out_disp = if live_out.abs() < 0.0005 {
+            0.0
+        } else {
+            live_out
+        };
+        let in_pct_val = live_in_disp * 100.0;
+        let out_pct_val = live_out_disp * 100.0;
+        let in_pct = format!(
+            "{:+5.1}",
+            if in_pct_val.abs() < 0.05 {
+                0.0
+            } else {
+                in_pct_val
+            }
+        );
+        let out_pct = format!(
+            "{:+5.1}",
+            if out_pct_val.abs() < 0.05 {
+                0.0
+            } else {
+                out_pct_val
+            }
+        );
 
-        let cards: [(String, String, String); 4] = [
+        let cells: [(String, String, String); 4] = [
             (
                 title_0,
                 format!("0x{:04X}", raw_adc),
@@ -975,12 +962,12 @@ impl CurvesTab {
             ),
             (
                 title_1,
-                format!("{:+.3}", live_in),
+                format!("{:+.3}", live_in_disp),
                 x56_core::t!("curves-stat-input-pct", "val" => &in_pct),
             ),
             (
                 title_2,
-                format!("{:+.3}", live_out),
+                format!("{:+.3}", live_out_disp),
                 x56_core::t!("curves-stat-output-pct", "val" => &out_pct),
             ),
             (
@@ -990,98 +977,116 @@ impl CurvesTab {
             ),
         ];
 
-        if use_four_cols {
-            ui.columns(4, |cols| {
-                for (idx, (title, main_val, sub_val)) in cards.iter().enumerate() {
-                    let c_w = cols[idx].available_width().min(col_w);
-                    Self::render_single_telemetry_card(
-                        &mut cols[idx],
-                        c_w,
-                        title,
-                        main_val,
-                        sub_val,
+        theme::inset_well_frame().show(ui, |ui| {
+            let strip_w = ui.available_width().max(120.0);
+            ui.set_width(strip_w);
+
+            if use_four_cols {
+                let mut rects = Vec::with_capacity(4);
+                ui.columns(4, |cols| {
+                    for (idx, (title, main_val, sub_val)) in cells.iter().enumerate() {
+                        let c_w = cols[idx].available_width();
+                        Self::render_single_telemetry_cell(
+                            &mut cols[idx],
+                            c_w,
+                            title,
+                            main_val,
+                            sub_val,
+                        );
+                        rects.push(cols[idx].min_rect());
+                    }
+                });
+                let y_range = ui.min_rect().y_range();
+                for pair in rects.windows(2) {
+                    let mid_x = (pair[0].max.x + pair[1].min.x) * 0.5;
+                    ui.painter().vline(
+                        mid_x,
+                        y_range,
+                        Stroke::new(1.0, theme::COLOR_BORDER_SUBTLE),
                     );
                 }
-            });
-        } else if avail_w >= 280.0 {
-            ui.columns(2, |cols| {
-                let c0_w = cols[0].available_width().min(col_w);
-                let c1_w = cols[1].available_width().min(col_w);
-                Self::render_single_telemetry_card(
-                    &mut cols[0],
-                    c0_w,
-                    &cards[0].0,
-                    &cards[0].1,
-                    &cards[0].2,
-                );
-                Self::render_single_telemetry_card(
-                    &mut cols[1],
-                    c1_w,
-                    &cards[1].0,
-                    &cards[1].1,
-                    &cards[1].2,
-                );
-            });
-            ui.add_space(theme::SPACE_SM);
-            ui.columns(2, |cols| {
-                let c0_w = cols[0].available_width().min(col_w);
-                let c1_w = cols[1].available_width().min(col_w);
-                Self::render_single_telemetry_card(
-                    &mut cols[0],
-                    c0_w,
-                    &cards[2].0,
-                    &cards[2].1,
-                    &cards[2].2,
-                );
-                Self::render_single_telemetry_card(
-                    &mut cols[1],
-                    c1_w,
-                    &cards[3].0,
-                    &cards[3].1,
-                    &cards[3].2,
-                );
-            });
-        } else {
-            for (title, main_val, sub_val) in &cards {
-                Self::render_single_telemetry_card(ui, col_w, title, main_val, sub_val);
-                ui.add_space(theme::SPACE_SM);
+            } else {
+                ui.columns(2, |cols| {
+                    let w0 = cols[0].available_width();
+                    Self::render_single_telemetry_cell(
+                        &mut cols[0],
+                        w0,
+                        &cells[0].0,
+                        &cells[0].1,
+                        &cells[0].2,
+                    );
+                    let w1 = cols[1].available_width();
+                    Self::render_single_telemetry_cell(
+                        &mut cols[1],
+                        w1,
+                        &cells[1].0,
+                        &cells[1].1,
+                        &cells[1].2,
+                    );
+                });
+                ui.add_space(theme::SPACE_XS);
+                ui.separator();
+                ui.add_space(theme::SPACE_XS);
+                ui.columns(2, |cols| {
+                    let w0 = cols[0].available_width();
+                    Self::render_single_telemetry_cell(
+                        &mut cols[0],
+                        w0,
+                        &cells[2].0,
+                        &cells[2].1,
+                        &cells[2].2,
+                    );
+                    let w1 = cols[1].available_width();
+                    Self::render_single_telemetry_cell(
+                        &mut cols[1],
+                        w1,
+                        &cells[3].0,
+                        &cells[3].1,
+                        &cells[3].2,
+                    );
+                });
             }
-        }
+        });
     }
 
-    /// Curve profile selector: clean 2x2 segmented button grid + quiet mono badge text.
+    /// Hardware curve profile selector: 3 real EEPROM curve modes (`Linear`, `S-Curve`, `Expo`).
     fn render_curve_type_selector(&mut self, ui: &mut Ui) {
         theme::card_frame().show(ui, |ui| {
             let inner_w = ui.available_width().max(100.0);
             ui.set_max_width(inner_w);
             ui.set_width(inner_w);
 
-            theme::section_heading(ui, &x56_core::t!("curves-type-heading"));
+            ui.horizontal(|ui| {
+                theme::section_heading(ui, &x56_core::t!("curves-type-heading"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(self.params.curve_type.polynomial_badge())
+                            .color(theme::COLOR_TEXT_MUTED)
+                            .size(theme::FONT_META),
+                    );
+                });
+            });
             ui.add_space(theme::SPACE_SM);
 
-            if inner_w >= 240.0 {
-                let col_w = ((inner_w - theme::SPACE_SM) * 0.5).floor().max(80.0);
-                ui.columns(2, |cols| {
-                    cols[0].set_max_width(col_w);
-                    cols[1].set_max_width(col_w);
-                    for (idx, ct) in CurveType::ALL.iter().enumerate() {
-                        let col_idx = idx % 2;
+            let hw_types = CurveType::HARDWARE;
+            if inner_w >= 260.0 {
+                let col_w = ((inner_w - theme::SPACE_SM * 2.0) / 3.0).floor().max(64.0);
+                ui.columns(3, |cols| {
+                    for (idx, ct) in hw_types.iter().enumerate() {
+                        cols[idx].set_max_width(col_w);
                         let is_active = self.params.curve_type == *ct;
                         let lbl = ct.label();
-                        cols[col_idx].vertical_centered_justified(|ui| {
+                        cols[idx].vertical_centered_justified(|ui| {
                             ui.set_max_width(col_w);
                             if theme::segmented_button(ui, &lbl, is_active).clicked() {
                                 self.params.set_curve_type(*ct);
                                 self.eeprom_synced = false;
                             }
                         });
-                        if idx < 2 {
-                            cols[col_idx].add_space(theme::SPACE_SM);
-                        }
                     }
                 });
             } else {
-                for ct in CurveType::ALL {
+                for ct in hw_types {
                     let is_active = self.params.curve_type == ct;
                     let lbl = ct.label();
                     ui.vertical_centered_justified(|ui| {
@@ -1094,14 +1099,6 @@ impl CurvesTab {
                     ui.add_space(theme::SPACE_XS);
                 }
             }
-
-            ui.add_space(theme::SPACE_SM);
-            ui.label(
-                RichText::new(self.params.curve_type.polynomial_badge())
-                    .color(theme::COLOR_TEXT_MUTED)
-                    .size(theme::FONT_META)
-                    .monospace(),
-            );
         });
     }
 
@@ -1185,9 +1182,48 @@ impl CurvesTab {
                 self.eeprom_synced = false;
             }
 
+            ui.add_space(theme::SPACE_MD);
+            ui.separator();
+            ui.add_space(theme::SPACE_SM);
+
+            // Preview-only GUI controls kept distinct from hardware EEPROM actions
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(x56_core::t!("curves-preview-section"))
+                        .color(theme::COLOR_TEXT_SECONDARY)
+                        .size(theme::FONT_SMALL),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(x56_core::t!("curves-preview-note"))
+                            .color(theme::COLOR_TEXT_MUTED)
+                            .size(theme::FONT_META),
+                    );
+                });
+            });
+            ui.add_space(theme::SPACE_XS);
+
+            let mut use_bezier = self.params.curve_type == CurveType::Bezier;
+            if ui
+                .checkbox(
+                    &mut use_bezier,
+                    RichText::new(x56_core::t!("curves-type-bezier"))
+                        .color(theme::COLOR_TEXT_SECONDARY)
+                        .size(theme::FONT_SMALL),
+                )
+                .changed()
+            {
+                self.params.set_curve_type(if use_bezier {
+                    CurveType::Bezier
+                } else {
+                    CurveType::SCurve
+                });
+                self.eeprom_synced = false;
+            }
+
             // Conditional Bezier control points
             if self.params.curve_type == CurveType::Bezier {
-                ui.add_space(theme::SPACE_MD);
+                ui.add_space(theme::SPACE_XS);
                 ui.label(
                     RichText::new(x56_core::t!("curves-bezier-nodes"))
                         .color(theme::COLOR_TEXT_SECONDARY)
@@ -1277,15 +1313,11 @@ impl CurvesTab {
                 }
             }
 
-            ui.add_space(theme::SPACE_MD);
-            ui.separator();
-            ui.add_space(theme::SPACE_SM);
-
             if ui
                 .checkbox(
                     &mut self.params.invert,
                     RichText::new(x56_core::t!("curves-invert-preview"))
-                        .color(theme::COLOR_TEXT_PRIMARY)
+                        .color(theme::COLOR_TEXT_SECONDARY)
                         .size(theme::FONT_SMALL),
                 )
                 .changed()
@@ -1293,36 +1325,41 @@ impl CurvesTab {
                 self.eeprom_synced = false;
             }
 
-            ui.add_space(theme::SPACE_MD);
+            ui.add_space(theme::SPACE_SM);
             ui.separator();
             ui.add_space(theme::SPACE_SM);
 
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(theme::SPACE_SM, theme::SPACE_SM);
 
-                if theme::secondary_button(ui, &x56_core::t!("curves-apply")).clicked() {
-                    self.apply_to_hardware();
-                }
-
-                if theme::ghost_button(ui, &x56_core::t!("curves-reset-btn")).clicked() {
+                if theme::secondary_button(ui, &x56_core::t!("curves-reset-btn")).clicked() {
                     self.reset_current_axis();
                 }
 
-                if theme::ghost_button(ui, &x56_core::t!("curves-read-btn")).clicked() {
+                if theme::secondary_button(ui, &x56_core::t!("curves-read-btn")).clicked() {
                     self.read_from_hardware();
                 }
             });
         });
     }
 
-    /// Physical springs selector: uniform 40px single-hit-target rows with 8px color dots.
+    /// Physical springs selector: compact 4-column segmented selector + active spring readout.
     fn render_physical_springs_card(&mut self, ui: &mut Ui) {
         theme::card_frame().show(ui, |ui| {
             let inner_w = ui.available_width().max(100.0);
             ui.set_max_width(inner_w);
             ui.set_width(inner_w);
 
-            theme::section_heading(ui, &x56_core::t!("curves-springs-heading"));
+            ui.horizontal(|ui| {
+                theme::section_heading(ui, &x56_core::t!("curves-springs-heading"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(self.installed_spring.localized_desc())
+                            .color(theme::COLOR_TEXT_SECONDARY)
+                            .size(theme::FONT_META),
+                    );
+                });
+            });
             ui.add_space(theme::SPACE_SM);
 
             let springs = [
@@ -1332,89 +1369,72 @@ impl CurvesTab {
                 PhysicalSpring::Blue36mm,
             ];
 
-            for (idx, spring) in springs.into_iter().enumerate() {
-                if idx > 0 {
-                    ui.add_space(theme::SPACE_XS);
-                }
-                let is_installed = self.installed_spring == spring;
-                let row_size = Vec2::new(inner_w, 40.0);
-                let (rect, response) = ui.allocate_exact_size(row_size, Sense::click());
+            let cols_count = if inner_w >= 260.0 { 4 } else { 2 };
+            let col_w = ((inner_w - theme::SPACE_XS * ((cols_count - 1) as f32))
+                / cols_count as f32)
+                .floor()
+                .max(60.0);
 
-                if ui.is_rect_visible(rect) {
-                    let painter = ui.painter();
-                    let bg_col = if is_installed || response.hovered() {
-                        theme::COLOR_SURFACE_HIGH
-                    } else {
-                        theme::COLOR_SURFACE_CONTAINER
-                    };
-                    let border_col = if is_installed || response.hovered() {
-                        theme::COLOR_BORDER_STRONG
-                    } else {
-                        theme::COLOR_BORDER_HAIRLINE
-                    };
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(theme::SPACE_XS, theme::SPACE_XS);
+                let act = theme::accent(ui);
+                for spring in springs {
+                    let is_installed = self.installed_spring == spring;
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::new(col_w, 30.0), Sense::click());
+                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
 
-                    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_CONTROL), bg_col);
-                    painter.rect_stroke(
-                        rect,
-                        CornerRadius::same(theme::RADIUS_CONTROL),
-                        Stroke::new(1.0, border_col),
-                        StrokeKind::Inside,
-                    );
+                    if ui.is_rect_visible(rect) {
+                        let painter = ui.painter();
+                        let (bg_col, border_col) = if is_installed {
+                            (act.soft, act.border)
+                        } else if response.hovered() {
+                            (theme::COLOR_SURFACE_HIGH, theme::COLOR_BORDER_STRONG)
+                        } else {
+                            (theme::COLOR_SURFACE_CONTAINER, theme::COLOR_BORDER_HAIRLINE)
+                        };
 
-                    let dot_center = Pos2::new(rect.min.x + theme::SPACE_MD + 4.0, rect.center().y);
-                    painter.circle_filled(dot_center, 4.0, spring.color());
-
-                    let name_galley = painter.layout_no_wrap(
-                        spring.localized_label(),
-                        FontId::proportional(theme::FONT_BODY),
-                        theme::COLOR_TEXT_PRIMARY,
-                    );
-                    let desc_galley = painter.layout_no_wrap(
-                        spring.localized_desc(),
-                        FontId::proportional(theme::FONT_SMALL),
-                        theme::COLOR_TEXT_SECONDARY,
-                    );
-
-                    let text_x = dot_center.x + 4.0 + theme::SPACE_SM;
-                    let name_pos = Pos2::new(text_x, rect.center().y - name_galley.size().y * 0.5);
-                    let desc_x = text_x + name_galley.size().x + theme::SPACE_SM;
-                    let desc_pos = Pos2::new(desc_x, rect.center().y - desc_galley.size().y * 0.5);
-
-                    let installed_galley = if is_installed {
-                        Some(painter.layout_no_wrap(
-                            x56_core::t!("curves-spring-installed"),
-                            FontId::proportional(theme::FONT_META),
-                            theme::COLOR_POSITIVE,
-                        ))
-                    } else {
-                        None
-                    };
-
-                    let right_reserved = installed_galley
-                        .as_ref()
-                        .map(|g| g.size().x + theme::SPACE_MD + 14.0)
-                        .unwrap_or(theme::SPACE_MD);
-
-                    painter.galley(name_pos, name_galley, theme::COLOR_TEXT_PRIMARY);
-                    if desc_pos.x + desc_galley.size().x <= rect.max.x - right_reserved {
-                        painter.galley(desc_pos, desc_galley, theme::COLOR_TEXT_SECONDARY);
-                    }
-
-                    if let Some(inst_g) = installed_galley {
-                        let inst_pos = Pos2::new(
-                            rect.max.x - theme::SPACE_MD - inst_g.size().x,
-                            rect.center().y - inst_g.size().y * 0.5,
+                        painter.rect_filled(
+                            rect,
+                            CornerRadius::same(theme::RADIUS_CONTROL),
+                            bg_col,
                         );
-                        let badge_dot = Pos2::new(inst_pos.x - 8.0, rect.center().y);
-                        painter.circle_filled(badge_dot, 3.0, theme::COLOR_POSITIVE);
-                        painter.galley(inst_pos, inst_g, theme::COLOR_POSITIVE);
+                        painter.rect_stroke(
+                            rect,
+                            CornerRadius::same(theme::RADIUS_CONTROL),
+                            Stroke::new(1.0, border_col),
+                            StrokeKind::Inside,
+                        );
+
+                        let dot_center =
+                            Pos2::new(rect.min.x + theme::SPACE_SM + 4.0, rect.center().y);
+                        painter.circle_filled(dot_center, 4.0, spring.color());
+
+                        let label_col = if is_installed {
+                            theme::COLOR_TEXT_PRIMARY
+                        } else {
+                            theme::COLOR_TEXT_SECONDARY
+                        };
+                        let name_galley = painter.layout_no_wrap(
+                            spring.localized_label(),
+                            FontId::proportional(theme::FONT_SMALL),
+                            label_col,
+                        );
+                        painter.galley(
+                            Pos2::new(
+                                dot_center.x + 8.0,
+                                rect.center().y - name_galley.size().y * 0.5,
+                            ),
+                            name_galley,
+                            label_col,
+                        );
+                    }
+
+                    if response.clicked() {
+                        self.installed_spring = spring;
                     }
                 }
-
-                if response.clicked() {
-                    self.installed_spring = spring;
-                }
-            }
+            });
         });
     }
 }

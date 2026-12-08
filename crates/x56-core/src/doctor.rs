@@ -58,6 +58,11 @@ impl DoctorReport {
     pub fn is_healthy(&self) -> bool {
         self.fail_count == 0
     }
+
+    /// Returns `true` when any check emitted a warning.
+    pub fn has_warnings(&self) -> bool {
+        self.warn_count > 0
+    }
 }
 
 /// Motor de diagnóstico del sistema `x56 doctor`.
@@ -297,10 +302,11 @@ impl Doctor {
 
     fn check_interface_2_handshake(report: &mut DoctorReport) {
         let devices = X56Device::enumerate();
+        let unique_paths = deduplicate_paths(devices.into_iter().map(|d| d.path));
         let mut handshake_ok = 0;
 
-        for desc in &devices {
-            if let Ok(dev) = X56Device::open_path(&desc.path) {
+        for path in &unique_paths {
+            if let Ok(dev) = X56Device::open_path(path.as_c_str()) {
                 if dev.get_axis_config(0x30).is_ok() {
                     handshake_ok += 1;
                 }
@@ -356,6 +362,17 @@ impl Doctor {
     }
 }
 
+fn deduplicate_paths<I>(paths: I) -> Vec<std::ffi::CString>
+where
+    I: IntoIterator<Item = std::ffi::CString>,
+{
+    let mut seen = std::collections::HashSet::new();
+    paths
+        .into_iter()
+        .filter(|p| seen.insert(p.clone()))
+        .collect()
+}
+
 fn is_udev_rule_complete(content: &str) -> bool {
     let has_uaccess = content.contains("uaccess");
     let has_saitek = content.contains("0738");
@@ -366,7 +383,8 @@ fn is_udev_rule_complete(content: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_udev_rule_complete;
+    use super::{deduplicate_paths, is_udev_rule_complete, CheckStatus, DoctorCheck, DoctorReport};
+    use std::ffi::CString;
 
     #[test]
     fn udev_rule_completeness_requires_uaccess_vids_and_uinput() {
@@ -397,5 +415,60 @@ KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess"
         assert!(!is_udev_rule_complete(missing_logitech));
 
         assert!(!is_udev_rule_complete(""));
+    }
+
+    #[test]
+    fn report_warnings_and_health_track_separately() {
+        let mut clean = DoctorReport::default();
+        clean.add(DoctorCheck {
+            category: "udev".into(),
+            title: "ok".into(),
+            status: CheckStatus::Ok,
+            message: "ok".into(),
+            remedy: None,
+        });
+        assert!(clean.is_healthy());
+        assert!(!clean.has_warnings());
+
+        let mut warned = clean.clone();
+        warned.add(DoctorCheck {
+            category: "udev".into(),
+            title: "warn".into(),
+            status: CheckStatus::Warn,
+            message: "warn".into(),
+            remedy: Some("fix".into()),
+        });
+        assert!(warned.is_healthy());
+        assert!(warned.has_warnings());
+
+        let mut failed = warned.clone();
+        failed.add(DoctorCheck {
+            category: "hidraw".into(),
+            title: "fail".into(),
+            status: CheckStatus::Fail,
+            message: "fail".into(),
+            remedy: Some("fix".into()),
+        });
+        assert!(!failed.is_healthy());
+        assert!(failed.has_warnings());
+    }
+
+    #[test]
+    fn handshake_paths_are_deduplicated_preserving_order() {
+        let paths = vec![
+            CString::new("/dev/hidraw6").unwrap(),
+            CString::new("/dev/hidraw6").unwrap(),
+            CString::new("/dev/hidraw2").unwrap(),
+            CString::new("/dev/hidraw6").unwrap(),
+            CString::new("/dev/hidraw2").unwrap(),
+        ];
+        let deduped = deduplicate_paths(paths);
+        assert_eq!(
+            deduped,
+            vec![
+                CString::new("/dev/hidraw6").unwrap(),
+                CString::new("/dev/hidraw2").unwrap(),
+            ]
+        );
     }
 }

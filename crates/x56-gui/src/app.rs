@@ -10,7 +10,7 @@ use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Sense, Stroke, U
 use x56_core::i18n::{self, Language};
 use x56_core::t;
 use x56_core::{
-    ButtonMonitor, CheckStatus, DeviceProfile, FullProfile, ModeSlot, ProfileManager,
+    ButtonMonitor, CheckStatus, DeviceKind, DeviceProfile, FullProfile, ModeSlot, ProfileManager,
     SessionConfig, TargetDevice, X56Device,
 };
 
@@ -23,10 +23,10 @@ use crate::tabs::hardware_test::HardwareTestTab;
 use crate::tabs::programming::ProgrammingTab;
 use crate::tabs::rgb::RgbTab;
 use crate::theme::{
-    self, PhysicalSpring, COLOR_ACCENT, COLOR_BORDER_HAIRLINE, COLOR_NEGATIVE, COLOR_POSITIVE,
-    COLOR_SURFACE, COLOR_SURFACE_CONTAINER, COLOR_SURFACE_HIGH, COLOR_TEXT_MUTED,
-    COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY, COLOR_TOP_HIGHLIGHT, COLOR_WARNING, FONT_BODY,
-    FONT_HEADING, FONT_META, RADIUS_CONTROL, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
+    self, PhysicalSpring, COLOR_BORDER_HAIRLINE, COLOR_NEGATIVE, COLOR_POSITIVE, COLOR_SURFACE,
+    COLOR_SURFACE_CONTAINER, COLOR_SURFACE_HIGH, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
+    COLOR_TEXT_SECONDARY, COLOR_TOP_HIGHLIGHT, COLOR_WARNING, FONT_BODY, FONT_HEADING, FONT_META,
+    RADIUS_CONTROL, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
 };
 
 /// Los 4 subsistemas principales del sistema de diseño Avionics Vector.
@@ -556,20 +556,6 @@ impl X56App {
 
                 ui.add_space(SPACE_XS);
 
-                let save_lbl = if screen_w < 780.0 {
-                    icons::SAVE.to_string()
-                } else {
-                    format!("{} {}", icons::SAVE, t!("header-save-profile"))
-                };
-                if theme::secondary_button(ui, &save_lbl)
-                    .on_hover_text(t!("header-save-profile-tooltip"))
-                    .clicked()
-                {
-                    self.spawn_file_dialog(ProfileDialogMode::Save);
-                }
-
-                ui.add_space(SPACE_XS);
-
                 let load_lbl = if screen_w < 780.0 {
                     icons::FOLDER_OPEN.to_string()
                 } else {
@@ -585,11 +571,25 @@ impl X56App {
         });
     }
 
+    /// Keeps programming mode, RGB target scope (unless editing AllModes), and hardware tracking in sync.
+    fn sync_active_mode(&mut self, mode: ModeSlot) {
+        self.rgb_tab.follow_hardware_mode = self.programming_tab.follow_hardware_mode;
+        self.programming_tab.selected_mode = mode;
+        if self.rgb_tab.selected_mode != crate::tabs::rgb::RgbModeScope::AllModes {
+            let target_scope = crate::tabs::rgb::RgbModeScope::from_slot(mode);
+            if self.rgb_tab.selected_mode != target_scope {
+                self.rgb_tab.selected_mode = target_scope;
+                self.rgb_tab
+                    .load_picker_from_selection(&self.programming_tab.profile);
+            }
+        }
+    }
+
     /// Collapsed icon-only sidebar (56px wide, 8px horizontal padding -> 40px inner width).
     fn render_collapsed_sidebar(&mut self, ui: &mut Ui) {
         let snap = self.button_monitor.snapshot();
         if self.programming_tab.follow_hardware_mode {
-            self.programming_tab.selected_mode = snap.active_mode;
+            self.sync_active_mode(snap.active_mode);
         }
 
         ui.vertical_centered(|ui| {
@@ -640,7 +640,11 @@ impl X56App {
                             egui::Pos2::new(rect.min.x, rect.min.y + 6.0),
                             Vec2::new(2.0, rect.height() - 12.0),
                         );
-                        painter.rect_filled(accent_bar, CornerRadius::same(1), COLOR_ACCENT);
+                        painter.rect_filled(
+                            accent_bar,
+                            CornerRadius::same(1),
+                            theme::accent(ui).solid,
+                        );
                     }
                     let icon_col = if is_active || resp.hovered() {
                         COLOR_TEXT_PRIMARY
@@ -697,305 +701,377 @@ impl X56App {
 
         let snap = self.button_monitor.snapshot();
         if self.programming_tab.follow_hardware_mode {
-            self.programming_tab.selected_mode = snap.active_mode;
+            self.sync_active_mode(snap.active_mode);
         }
 
-        ui.vertical(|ui| {
+        ui.add_space(SPACE_XS);
+        ui.label(
+            RichText::new(t!("sidebar-nav-heading"))
+                .color(COLOR_TEXT_MUTED)
+                .size(FONT_META),
+        );
+        ui.add_space(SPACE_SM);
+
+        let nav_items = [
+            (
+                ActiveSubsystem::Curves,
+                icons::SLIDERS_HORIZONTAL,
+                t!("nav-curves"),
+            ),
+            (
+                ActiveSubsystem::Mapping,
+                icons::GAMEPAD,
+                t!("nav-programming"),
+            ),
+            (
+                ActiveSubsystem::RgbCalibrate,
+                icons::LIGHTBULB,
+                t!("nav-rgb"),
+            ),
+            (ActiveSubsystem::HardwareTest, icons::GAUGE, t!("nav-test")),
+            (ActiveSubsystem::Profiles, icons::BOXES, t!("nav-doctor")),
+        ];
+
+        for (sub, icon, title) in nav_items {
+            let is_active = self.active_subsystem == sub;
+            let (rect, resp) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+            if ui.is_rect_visible(rect) {
+                let painter = ui.painter();
+                let fill = if is_active {
+                    COLOR_SURFACE_HIGH
+                } else if resp.hovered() {
+                    COLOR_SURFACE_CONTAINER
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                painter.rect_filled(rect, CornerRadius::same(RADIUS_CONTROL), fill);
+
+                if is_active {
+                    painter.hline(
+                        (rect.min.x + RADIUS_CONTROL as f32)..=(rect.max.x - RADIUS_CONTROL as f32),
+                        rect.min.y + 1.0,
+                        Stroke::new(1.0, COLOR_TOP_HIGHLIGHT),
+                    );
+                    let accent_bar = egui::Rect::from_min_size(
+                        egui::Pos2::new(rect.min.x, rect.min.y + 6.0),
+                        Vec2::new(2.0, rect.height() - 12.0),
+                    );
+                    painter.rect_filled(accent_bar, CornerRadius::same(1), theme::accent(ui).solid);
+                }
+
+                let icon_col = if is_active || resp.hovered() {
+                    COLOR_TEXT_PRIMARY
+                } else {
+                    COLOR_TEXT_MUTED
+                };
+                let text_col = if is_active {
+                    COLOR_TEXT_PRIMARY
+                } else {
+                    COLOR_TEXT_SECONDARY
+                };
+
+                let icon_center = egui::Pos2::new(rect.min.x + SPACE_MD + 10.0, rect.center().y);
+                painter.text(
+                    icon_center,
+                    egui::Align2::CENTER_CENTER,
+                    icon,
+                    egui::FontId::proportional(FONT_BODY),
+                    icon_col,
+                );
+
+                let label_pos =
+                    egui::Pos2::new(rect.min.x + SPACE_MD + 20.0 + SPACE_SM, rect.center().y);
+                painter.text(
+                    label_pos,
+                    egui::Align2::LEFT_CENTER,
+                    &title,
+                    egui::FontId::proportional(FONT_BODY),
+                    text_col,
+                );
+            }
+
+            if resp.clicked() {
+                self.active_subsystem = sub;
+                if sub == ActiveSubsystem::Profiles {
+                    self.doctor_tab.refresh();
+                }
+            }
+
             ui.add_space(SPACE_XS);
+        }
+
+        ui.add_space(SPACE_SM);
+        ui.separator();
+        ui.add_space(SPACE_SM);
+
+        // Single authoritative rotary mode detent selector (M1 / M2 / S1)
+        ui.horizontal(|ui| {
             ui.label(
-                RichText::new(t!("sidebar-nav-heading"))
+                RichText::new(t!("sidebar-mode-switch"))
                     .color(COLOR_TEXT_MUTED)
                     .size(FONT_META),
             );
-            ui.add_space(SPACE_SM);
-
-            let nav_items = [
-                (
-                    ActiveSubsystem::Curves,
-                    icons::SLIDERS_HORIZONTAL,
-                    t!("nav-curves"),
-                ),
-                (
-                    ActiveSubsystem::Mapping,
-                    icons::GAMEPAD,
-                    t!("nav-programming"),
-                ),
-                (
-                    ActiveSubsystem::RgbCalibrate,
-                    icons::LIGHTBULB,
-                    t!("nav-rgb"),
-                ),
-                (ActiveSubsystem::HardwareTest, icons::GAUGE, t!("nav-test")),
-                (ActiveSubsystem::Profiles, icons::BOXES, t!("nav-doctor")),
-            ];
-
-            for (sub, icon, title) in nav_items {
-                let is_active = self.active_subsystem == sub;
-                let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-
-                if ui.is_rect_visible(rect) {
-                    let painter = ui.painter();
-                    let fill = if is_active {
-                        COLOR_SURFACE_HIGH
-                    } else if resp.hovered() {
-                        COLOR_SURFACE_CONTAINER
-                    } else {
-                        egui::Color32::TRANSPARENT
-                    };
-                    painter.rect_filled(rect, CornerRadius::same(RADIUS_CONTROL), fill);
-
-                    if is_active {
-                        painter.hline(
-                            (rect.min.x + RADIUS_CONTROL as f32)
-                                ..=(rect.max.x - RADIUS_CONTROL as f32),
-                            rect.min.y + 1.0,
-                            Stroke::new(1.0, COLOR_TOP_HIGHLIGHT),
-                        );
-                        let accent_bar = egui::Rect::from_min_size(
-                            egui::Pos2::new(rect.min.x, rect.min.y + 6.0),
-                            Vec2::new(2.0, rect.height() - 12.0),
-                        );
-                        painter.rect_filled(accent_bar, CornerRadius::same(1), COLOR_ACCENT);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .checkbox(
+                        &mut self.programming_tab.follow_hardware_mode,
+                        RichText::new(t!("sidebar-sync-hw"))
+                            .color(COLOR_TEXT_SECONDARY)
+                            .size(FONT_META),
+                    )
+                    .on_hover_text(t!("prog-sync-hw-tooltip"))
+                    .changed()
+                {
+                    self.rgb_tab.follow_hardware_mode = self.programming_tab.follow_hardware_mode;
+                    if self.programming_tab.follow_hardware_mode {
+                        self.sync_active_mode(snap.active_mode);
                     }
+                }
+            });
+        });
 
-                    let icon_col = if is_active || resp.hovered() {
-                        COLOR_TEXT_PRIMARY
-                    } else {
-                        COLOR_TEXT_MUTED
-                    };
-                    let text_col = if is_active {
-                        COLOR_TEXT_PRIMARY
-                    } else {
-                        COLOR_TEXT_SECONDARY
-                    };
+        ui.add_space(SPACE_XS);
 
-                    let icon_center =
-                        egui::Pos2::new(rect.min.x + SPACE_MD + 10.0, rect.center().y);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = SPACE_XS;
+            for mode in ModeSlot::ALL {
+                let is_mode_active = self.programming_tab.selected_mode == mode;
+                let led_hex = self.rgb_tab.effective_hex_for(
+                    &self.programming_tab.profile,
+                    mode,
+                    DeviceKind::Stick,
+                );
+                let led_col = x56_core::parse_color(&led_hex)
+                    .ok()
+                    .map(|c| egui::Color32::from_rgb(c.r, c.g, c.b));
+                let label = if led_col.is_some() {
+                    format!("  {}", mode.as_str())
+                } else {
+                    mode.as_str().to_string()
+                };
+                let tip = self
+                    .programming_tab
+                    .profile
+                    .bindings_for(mode)
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| mode.localized_description());
+                let resp = theme::mode_detent(ui, &label, is_mode_active).on_hover_text(tip);
+                if let Some(col) = led_col {
+                    if ui.is_rect_visible(resp.rect) {
+                        let sw = egui::Rect::from_center_size(
+                            egui::pos2(resp.rect.min.x + 10.0, resp.rect.center().y),
+                            Vec2::splat(6.0),
+                        );
+                        ui.painter().rect_filled(sw, CornerRadius::same(1), col);
+                        ui.painter().rect_stroke(
+                            sw,
+                            CornerRadius::same(1),
+                            Stroke::new(1.0, theme::COLOR_BORDER_STRONG),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
+                if resp.clicked() {
+                    self.programming_tab.follow_hardware_mode = false;
+                    self.rgb_tab.follow_hardware_mode = false;
+                    self.sync_active_mode(mode);
+                    self.programming_tab.editing_button_id = None;
+                }
+            }
+        });
+
+        let active_mode = self.programming_tab.selected_mode;
+        let active_mode_name = self
+            .programming_tab
+            .profile
+            .bindings_for(active_mode)
+            .name
+            .clone()
+            .unwrap_or_else(|| active_mode.localized_description());
+        ui.add_space(SPACE_XS);
+        ui.add(
+            egui::Label::new(
+                RichText::new(active_mode_name)
+                    .color(COLOR_TEXT_SECONDARY)
+                    .size(FONT_META),
+            )
+            .truncate(),
+        );
+
+        // Anchor hardware/system footer cleanly at the bottom of the full-height sidebar.
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.vertical(|ui| {
+                ui.set_min_width(ui.available_width());
+                ui.separator();
+                ui.add_space(SPACE_SM);
+
+                // uinput router status
+                let uinput_ready = self.button_monitor.uinput_available();
+                let (uinput_color, uinput_label, uinput_tooltip) = if uinput_ready {
+                    (
+                        COLOR_POSITIVE,
+                        t!("sidebar-uinput-online"),
+                        t!("sidebar-uinput-online-tooltip"),
+                    )
+                } else {
+                    (
+                        COLOR_NEGATIVE,
+                        t!("sidebar-uinput-offline"),
+                        t!("sidebar-uinput-offline-tooltip"),
+                    )
+                };
+
+                ui.horizontal(|ui| {
+                    let (icon_slot, _) =
+                        ui.allocate_exact_size(Vec2::new(20.0, 16.0), Sense::hover());
+                    ui.painter()
+                        .circle_filled(icon_slot.center(), 4.0, uinput_color);
+                    ui.label(
+                        RichText::new(uinput_label)
+                            .color(COLOR_TEXT_SECONDARY)
+                            .size(FONT_META),
+                    );
+                })
+                .response
+                .on_hover_text(uinput_tooltip);
+
+                ui.add_space(SPACE_XS);
+
+                // Clickable udev / Proton row
+                let udev_check = self
+                    .doctor_tab
+                    .report
+                    .checks
+                    .iter()
+                    .find(|c| c.category == "udev");
+                let (proton_color, proton_icon, proton_label) = match udev_check {
+                    Some(c) if c.status == CheckStatus::Ok && uinput_ready => (
+                        COLOR_POSITIVE,
+                        icons::SHIELD_CHECK,
+                        t!("sidebar-proton-udev-ok"),
+                    ),
+                    Some(c) if c.status == CheckStatus::Fail => (
+                        COLOR_NEGATIVE,
+                        icons::ALERT_TRIANGLE,
+                        t!("sidebar-proton-udev-fail"),
+                    ),
+                    None => (
+                        COLOR_NEGATIVE,
+                        icons::ALERT_TRIANGLE,
+                        t!("sidebar-proton-udev-fail"),
+                    ),
+                    Some(_) => (
+                        COLOR_WARNING,
+                        icons::ALERT_TRIANGLE,
+                        t!("sidebar-proton-udev-warn"),
+                    ),
+                };
+                let uinput_status = if uinput_ready {
+                    t!("sidebar-uinput-online")
+                } else {
+                    t!("sidebar-uinput-offline")
+                };
+                let detail = match udev_check {
+                    Some(check) => match &check.remedy {
+                        Some(remedy) => {
+                            format!("{} ({}) [{}]", check.message, remedy, uinput_status)
+                        }
+                        None => format!("{} [{}]", check.message, uinput_status),
+                    },
+                    None => format!("{} [{}]", t!("sidebar-udev-not-run"), uinput_status),
+                };
+
+                let (udev_rect, udev_resp) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+                let udev_resp = udev_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if ui.is_rect_visible(udev_rect) {
+                    let painter = ui.painter();
+                    if udev_resp.hovered() {
+                        painter.rect_filled(
+                            udev_rect,
+                            CornerRadius::same(RADIUS_CONTROL),
+                            COLOR_SURFACE_HIGH,
+                        );
+                    }
+                    let icon_center = egui::Pos2::new(udev_rect.min.x + 10.0, udev_rect.center().y);
                     painter.text(
                         icon_center,
                         egui::Align2::CENTER_CENTER,
-                        icon,
-                        egui::FontId::proportional(FONT_BODY),
-                        icon_col,
+                        proton_icon,
+                        egui::FontId::proportional(FONT_META),
+                        proton_color,
                     );
-
                     let label_pos =
-                        egui::Pos2::new(rect.min.x + SPACE_MD + 20.0 + SPACE_SM, rect.center().y);
+                        egui::Pos2::new(udev_rect.min.x + 20.0 + SPACE_SM, udev_rect.center().y);
                     painter.text(
                         label_pos,
                         egui::Align2::LEFT_CENTER,
-                        &title,
-                        egui::FontId::proportional(FONT_BODY),
-                        text_col,
+                        &proton_label,
+                        egui::FontId::proportional(FONT_META),
+                        if udev_resp.hovered() {
+                            COLOR_TEXT_PRIMARY
+                        } else {
+                            COLOR_TEXT_SECONDARY
+                        },
                     );
                 }
-
-                if resp.clicked() {
-                    self.active_subsystem = sub;
-                    if sub == ActiveSubsystem::Profiles {
-                        self.doctor_tab.refresh();
-                    }
+                if udev_resp
+                    .on_hover_text(t!(
+                        "sidebar-proton-udev-tooltip",
+                        "detail" => detail.as_str()
+                    ))
+                    .clicked()
+                {
+                    self.active_subsystem = ActiveSubsystem::Profiles;
+                    self.doctor_tab.refresh();
                 }
 
-                ui.add_space(SPACE_XS);
-            }
+                ui.add_space(SPACE_SM);
+                ui.separator();
+                ui.add_space(SPACE_SM);
 
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                theme::subcard_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.vertical(|ui| {
-                        // uinput router status
-                        let uinput_ready = self.button_monitor.uinput_available();
-                        let (uinput_color, uinput_label, uinput_tooltip) = if uinput_ready {
-                            (
-                                COLOR_POSITIVE,
-                                t!("sidebar-uinput-online"),
-                                t!("sidebar-uinput-online-tooltip"),
-                            )
-                        } else {
-                            (
-                                COLOR_NEGATIVE,
-                                t!("sidebar-uinput-offline"),
-                                t!("sidebar-uinput-offline-tooltip"),
-                            )
-                        };
+                // Run in background on close (neutral text)
+                ui.horizontal(|ui| {
+                    let prev_tray = self.minimize_to_tray_on_close;
+                    ui.checkbox(&mut self.minimize_to_tray_on_close, "");
+                    let lbl = RichText::new(t!("sidebar-run-in-background"))
+                        .color(COLOR_TEXT_SECONDARY)
+                        .size(FONT_META);
+                    if ui
+                        .add(egui::Label::new(lbl).sense(Sense::click()))
+                        .clicked()
+                    {
+                        self.minimize_to_tray_on_close = !self.minimize_to_tray_on_close;
+                    }
+                    if self.minimize_to_tray_on_close != prev_tray {
+                        self.persist_session_config();
+                    }
+                })
+                .response
+                .on_hover_text(t!("sidebar-run-in-background-desc"));
 
-                        ui.horizontal(|ui| {
-                            let (icon_slot, _) =
-                                ui.allocate_exact_size(Vec2::new(20.0, 16.0), Sense::hover());
-                            ui.painter()
-                                .circle_filled(icon_slot.center(), 4.0, uinput_color);
-                            ui.label(
-                                RichText::new(uinput_label)
-                                    .color(COLOR_TEXT_SECONDARY)
-                                    .size(FONT_META),
-                            );
-                        })
-                        .response
-                        .on_hover_text(uinput_tooltip);
+                ui.add_space(SPACE_SM);
+                ui.separator();
+                ui.add_space(SPACE_SM);
 
-                        ui.add_space(SPACE_XS);
-
-                        // Clickable udev / Proton row
-                        let udev_check = self
-                            .doctor_tab
-                            .report
-                            .checks
-                            .iter()
-                            .find(|c| c.category == "udev");
-                        let (proton_color, proton_icon, proton_label) = match udev_check {
-                            Some(c) if c.status == CheckStatus::Ok && uinput_ready => (
-                                COLOR_POSITIVE,
-                                icons::SHIELD_CHECK,
-                                t!("sidebar-proton-udev-ok"),
-                            ),
-                            Some(c) if c.status == CheckStatus::Fail => (
-                                COLOR_NEGATIVE,
-                                icons::ALERT_TRIANGLE,
-                                t!("sidebar-proton-udev-fail"),
-                            ),
-                            None => (
-                                COLOR_NEGATIVE,
-                                icons::ALERT_TRIANGLE,
-                                t!("sidebar-proton-udev-fail"),
-                            ),
-                            Some(_) => (
-                                COLOR_WARNING,
-                                icons::ALERT_TRIANGLE,
-                                t!("sidebar-proton-udev-warn"),
-                            ),
-                        };
-                        let uinput_status = if uinput_ready {
-                            t!("sidebar-uinput-online")
-                        } else {
-                            t!("sidebar-uinput-offline")
-                        };
-                        let detail = match udev_check {
-                            Some(check) => match &check.remedy {
-                                Some(remedy) => {
-                                    format!("{} ({}) [{}]", check.message, remedy, uinput_status)
-                                }
-                                None => format!("{} [{}]", check.message, uinput_status),
-                            },
-                            None => format!("{} [{}]", t!("sidebar-udev-not-run"), uinput_status),
-                        };
-
-                        let (udev_rect, udev_resp) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 24.0),
-                            Sense::click(),
-                        );
-                        let udev_resp = udev_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if ui.is_rect_visible(udev_rect) {
-                            let painter = ui.painter();
-                            if udev_resp.hovered() {
-                                painter.rect_filled(
-                                    udev_rect,
-                                    CornerRadius::same(RADIUS_CONTROL),
-                                    COLOR_SURFACE_HIGH,
-                                );
-                            }
-                            let icon_center =
-                                egui::Pos2::new(udev_rect.min.x + 10.0, udev_rect.center().y);
-                            painter.text(
-                                icon_center,
-                                egui::Align2::CENTER_CENTER,
-                                proton_icon,
-                                egui::FontId::proportional(FONT_META),
-                                proton_color,
-                            );
-                            let label_pos = egui::Pos2::new(
-                                udev_rect.min.x + 20.0 + SPACE_SM,
-                                udev_rect.center().y,
-                            );
-                            painter.text(
-                                label_pos,
-                                egui::Align2::LEFT_CENTER,
-                                &proton_label,
-                                egui::FontId::proportional(FONT_META),
-                                if udev_resp.hovered() {
-                                    COLOR_TEXT_PRIMARY
-                                } else {
-                                    COLOR_TEXT_SECONDARY
-                                },
-                            );
+                // Language segmented toggle (EN / ES)
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(t!("sidebar-language"))
+                            .color(COLOR_TEXT_MUTED)
+                            .size(FONT_META),
+                    );
+                    let cur_lang = i18n::current_language();
+                    for (lang, label) in [(Language::EnUs, "EN"), (Language::EsEs, "ES")] {
+                        if theme::segmented_button(ui, label, cur_lang == lang).clicked() {
+                            i18n::set_language(lang);
+                            self.persist_session_config();
                         }
-                        if udev_resp
-                            .on_hover_text(t!(
-                                "sidebar-proton-udev-tooltip",
-                                "detail" => detail.as_str()
-                            ))
-                            .clicked()
-                        {
-                            self.active_subsystem = ActiveSubsystem::Profiles;
-                            self.doctor_tab.refresh();
-                        }
-
-                        ui.add_space(SPACE_SM);
-                        ui.separator();
-                        ui.add_space(SPACE_SM);
-
-                        // Rotary mode detent selector (M1 / M2 / S1)
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(t!("sidebar-mode-switch"))
-                                    .color(COLOR_TEXT_MUTED)
-                                    .size(FONT_META),
-                            );
-                            for mode in ModeSlot::ALL {
-                                let is_mode_active = self.programming_tab.selected_mode == mode;
-                                if theme::mode_detent(ui, mode.as_str(), is_mode_active).clicked() {
-                                    self.programming_tab.follow_hardware_mode = false;
-                                    self.programming_tab.selected_mode = mode;
-                                }
-                            }
-                        });
-
-                        ui.add_space(SPACE_SM);
-                        ui.separator();
-                        ui.add_space(SPACE_SM);
-
-                        // Run in background on close (neutral text)
-                        ui.horizontal(|ui| {
-                            let prev_tray = self.minimize_to_tray_on_close;
-                            ui.checkbox(&mut self.minimize_to_tray_on_close, "");
-                            let lbl = RichText::new(t!("sidebar-run-in-background"))
-                                .color(COLOR_TEXT_SECONDARY)
-                                .size(FONT_META);
-                            if ui
-                                .add(egui::Label::new(lbl).sense(Sense::click()))
-                                .clicked()
-                            {
-                                self.minimize_to_tray_on_close = !self.minimize_to_tray_on_close;
-                            }
-                            if self.minimize_to_tray_on_close != prev_tray {
-                                self.persist_session_config();
-                            }
-                        })
-                        .response
-                        .on_hover_text(t!("sidebar-run-in-background-desc"));
-
-                        ui.add_space(SPACE_SM);
-                        ui.separator();
-                        ui.add_space(SPACE_SM);
-
-                        // Language segmented toggle (EN / ES)
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(t!("sidebar-language"))
-                                    .color(COLOR_TEXT_MUTED)
-                                    .size(FONT_META),
-                            );
-                            let cur_lang = i18n::current_language();
-                            for (lang, label) in [(Language::EnUs, "EN"), (Language::EsEs, "ES")] {
-                                if theme::segmented_button(ui, label, cur_lang == lang).clicked() {
-                                    i18n::set_language(lang);
-                                    self.persist_session_config();
-                                }
-                            }
-                        });
-                    });
+                    }
                 });
             });
         });
@@ -1043,20 +1119,19 @@ impl X56App {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Single primary off-white CTA
-                let apply_lbl = if screen_w < 720.0 {
+                // Single primary CTA: Save active profile to disk
+                let save_lbl = if screen_w < 720.0 {
                     icons::SAVE.to_string()
                 } else if screen_w < 1100.0 {
-                    format!("{} {}", icons::SAVE, t!("dock-apply-short"))
+                    format!("{} {}", icons::SAVE, t!("dock-save-profile-short"))
                 } else {
-                    format!("{} {}", icons::SAVE, t!("dock-apply"))
+                    format!("{} {}", icons::SAVE, t!("dock-save-profile"))
                 };
 
-                if theme::primary_button(ui, &apply_lbl)
-                    .on_hover_text(t!("dock-apply-tooltip"))
+                if theme::primary_button(ui, &save_lbl)
+                    .on_hover_text(t!("dock-save-profile-tooltip"))
                     .clicked()
                 {
-                    self.curves_tab.apply_to_hardware();
                     self.button_monitor
                         .set_profile(self.programming_tab.current_programming_profile());
                     self.button_monitor.set_active(true);
@@ -1065,59 +1140,39 @@ impl X56App {
 
                 ui.add_space(SPACE_SM);
 
-                let revert_lbl = if screen_w < 720.0 {
-                    icons::ROTATE_CCW.to_string()
+                // Secondary explicit hardware write CTA: Apply to EEPROM
+                let apply_hw_lbl = if screen_w < 720.0 {
+                    icons::SLIDERS_HORIZONTAL.to_string()
                 } else if screen_w < 1100.0 {
-                    format!("{} {}", icons::ROTATE_CCW, t!("dock-revert-short"))
+                    format!("{} {}", icons::SLIDERS_HORIZONTAL, t!("dock-apply-short"))
                 } else {
-                    format!("{} {}", icons::ROTATE_CCW, t!("dock-revert"))
+                    format!("{} {}", icons::SLIDERS_HORIZONTAL, t!("dock-apply"))
                 };
 
-                if theme::secondary_button(ui, &revert_lbl)
-                    .on_hover_text(t!("dock-revert-tooltip"))
+                if theme::secondary_button(ui, &apply_hw_lbl)
+                    .on_hover_text(t!("dock-apply-tooltip"))
                     .clicked()
                 {
-                    self.curves_tab.reset_current_axis();
-                    self.curves_tab.read_from_hardware();
+                    self.curves_tab.apply_to_hardware();
+                    self.button_monitor
+                        .set_profile(self.programming_tab.current_programming_profile());
+                    self.button_monitor.set_active(true);
+                    let active_mode = self.programming_tab.selected_mode;
+                    for kind in [DeviceKind::Stick, DeviceKind::Throttle] {
+                        let hex = self.rgb_tab.effective_hex_for(
+                            &self.programming_tab.profile,
+                            active_mode,
+                            kind,
+                        );
+                        if let Ok(col) = x56_core::parse_color(&hex) {
+                            let target = match kind {
+                                DeviceKind::Stick => TargetDevice::Stick,
+                                DeviceKind::Throttle => TargetDevice::Throttle,
+                            };
+                            let _ = x56_core::X56Manager::set_rgb(target, col);
+                        }
+                    }
                     self.top_banner_message = self.curves_tab.status_message.clone();
-                }
-
-                ui.add_space(SPACE_SM);
-
-                let recal_lbl = if screen_w < 720.0 {
-                    icons::CROSSHAIR.to_string()
-                } else if screen_w < 1100.0 {
-                    format!("{} {}", icons::CROSSHAIR, t!("dock-sample-short"))
-                } else {
-                    format!("{} {}", icons::CROSSHAIR, t!("dock-sample"))
-                };
-
-                if theme::secondary_button(ui, &recal_lbl)
-                    .on_hover_text(t!("dock-sample-tooltip"))
-                    .clicked()
-                {
-                    self.calibrate_tab.execute_calibration(true);
-                    self.curves_tab.read_from_hardware();
-                    self.top_banner_message = self.calibrate_tab.status_message.clone();
-                }
-
-                ui.add_space(SPACE_SM);
-
-                let test_lbl = if screen_w < 720.0 {
-                    icons::PLAY.to_string()
-                } else if screen_w < 1100.0 {
-                    format!("{} {}", icons::PLAY, t!("dock-test-short"))
-                } else {
-                    format!("{} {}", icons::PLAY, t!("dock-test"))
-                };
-
-                let test_resp = if self.active_subsystem == ActiveSubsystem::HardwareTest {
-                    theme::segmented_button(ui, &test_lbl, true)
-                } else {
-                    theme::ghost_button(ui, &test_lbl)
-                };
-                if test_resp.on_hover_text(t!("dock-test-tooltip")).clicked() {
-                    self.active_subsystem = ActiveSubsystem::HardwareTest;
                 }
             });
         });
@@ -1200,11 +1255,6 @@ impl X56App {
                             self.load_profile_from_disk();
                         }
 
-                        let exp_toml = format!("{} {}", icons::SAVE, t!("profile-save"));
-                        if theme::secondary_button(ui, &exp_toml).clicked() {
-                            self.save_current_profile();
-                        }
-
                         let save_as = format!("{} {}", icons::SAVE, t!("profile-save-as"));
                         if theme::secondary_button(ui, &save_as)
                             .on_hover_text(t!("profile-save-as-tooltip"))
@@ -1240,12 +1290,20 @@ impl X56App {
 
                         ui.add_space(SPACE_SM);
 
-                        theme::meta_kv(
-                            ui,
-                            &t!("profile-spring-saved"),
-                            &self.curves_tab.installed_spring.localized_label(),
-                            self.curves_tab.installed_spring.color(),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = SPACE_XS;
+                            ui.label(
+                                RichText::new(t!("profile-spring-saved"))
+                                    .color(COLOR_TEXT_MUTED)
+                                    .size(FONT_META),
+                            );
+                            theme::status_dot(ui, self.curves_tab.installed_spring.color(), 8.0);
+                            ui.label(
+                                RichText::new(self.curves_tab.installed_spring.localized_label())
+                                    .color(COLOR_TEXT_PRIMARY)
+                                    .size(FONT_META),
+                            );
+                        });
                     });
                 });
 
@@ -1279,7 +1337,7 @@ impl X56App {
                         ui,
                         &t!("live-test-mode"),
                         snap.active_mode.as_str(),
-                        COLOR_ACCENT,
+                        theme::accent(ui).solid,
                     );
                     ui.add_space(SPACE_MD);
                     let sld_val = if snap.slider_sld_on {
@@ -1414,6 +1472,19 @@ impl eframe::App for X56App {
         self.poll_tray_commands(ui.ctx());
         self.refresh_hardware_status();
         self.poll_file_dialog();
+
+        let snap = self.button_monitor.snapshot();
+        if self.programming_tab.follow_hardware_mode {
+            self.sync_active_mode(snap.active_mode);
+        }
+        let active_mode = self.programming_tab.selected_mode;
+        let active_led_hex = self.rgb_tab.effective_hex_for(
+            &self.programming_tab.profile,
+            active_mode,
+            DeviceKind::Stick,
+        );
+        let active_led = x56_core::parse_color(&active_led_hex).ok();
+        theme::set_active_accent(ui.ctx(), active_led);
 
         if self.button_monitor.is_active() != self.last_uinput_active {
             self.persist_session_config();

@@ -1,9 +1,8 @@
 version = 1
-name = "Elite Dangerous (Piloto de la Federación)"
-description = "Perfil HOTAS completo para Elite Dangerous: retroiluminación ámbar HUD (#ff7700), curvas S-Curve de precisión FA-Off y matriz de 3 modos (M1 Navegación/Supercrucero, M2 Combate Táctico, S1 Minería/Aterrizaje/SRV)"
+name = "Elite Dangerous (Odyssey 4.2 Completo)"
 
 [stick]
-rgb = "#ff7700"
+rgb = "#7800B6"
 spring = "green"
 
 [[stick.axes]]
@@ -11,9 +10,10 @@ name = "X (Roll)"
 axis_id = 48
 xsat = 1000
 ysat = 1000
-deadband = 30
+deadband = 25
 curvature = 620
 profile = "s"
+hall_zero = 34905
 
 [[stick.axes]]
 name = "Y (Pitch)"
@@ -23,18 +23,19 @@ ysat = 1000
 deadband = 25
 curvature = 640
 profile = "s"
+hall_zero = 33783
 
 [[stick.axes]]
 name = "Z (Twist/Yaw)"
 axis_id = 53
 xsat = 1000
 ysat = 1000
-deadband = 45
+deadband = 40
 curvature = 580
 profile = "s"
 
 [throttle]
-rgb = "#ff7700"
+rgb = "#7800B6"
 
 [[throttle.axes]]
 name = "Throttle Left"
@@ -59,7 +60,7 @@ name = "Rotary 1"
 axis_id = 50
 xsat = 1000
 ysat = 1000
-deadband = 20
+deadband = 15
 curvature = 500
 profile = "s"
 
@@ -68,7 +69,7 @@ name = "Rotary 2"
 axis_id = 53
 xsat = 1000
 ysat = 1000
-deadband = 20
+deadband = 15
 curvature = 500
 profile = "s"
 
@@ -77,7 +78,7 @@ name = "Rotary 4"
 axis_id = 54
 xsat = 1000
 ysat = 1000
-deadband = 10
+deadband = 15
 curvature = 500
 profile = "s"
 
@@ -86,27 +87,13 @@ name = "Rotary 3"
 axis_id = 55
 xsat = 1000
 ysat = 1000
-deadband = 10
+deadband = 15
 curvature = 500
 profile = "s"
 
-# =============================================================================
-# MODO M1: VUELO NORMAL, NAVEGACIÓN ESTELAR Y SUPERCRUCERO
-# =============================================================================
-
 [programming.m1]
 name = "Vuelo y Supercrucero"
-rgb = "#9d4edd"
-
-[programming.m1.cells.stick_trigger]
-button_id = "stick_trigger"
-name = "Fuego Primario"
-keys = ["Space"]
-
-[programming.m1.cells.stick_btn_a]
-button_id = "stick_btn_a"
-name = "Fuego Secundario"
-keys = ["W"]
+rgb = "#7800B6"
 
 [programming.m1.cells.stick_btn_b]
 button_id = "stick_btn_b"
@@ -115,78 +102,266 @@ keys = ["T"]
 
 [programming.m1.cells.stick_btn_c]
 button_id = "stick_btn_c"
-name = "Impulso / Boost de Motores"
-keys = ["Tab"]
+name = "Alternar Vista Libre (Headlook)"
+keys = ["F10"]
 
 [programming.m1.cells.stick_btn_d]
 button_id = "stick_btn_d"
 name = "Seleccionar Mayor Amenaza"
 keys = ["H"]
 
-[programming.m1.cells.stick_pinkie]
-button_id = "stick_pinkie"
-name = "Alternar Asistencias de Vuelo (FA Off / On)"
-keys = ["Z"]
-
-[programming.m1.cells.stick_h1_up]
-button_id = "stick_h1_up"
-name = "Panel de Comunicaciones (Arriba)"
-keys = ["2"]
+[programming.m1.cells.stick_h1_down]
+button_id = "stick_h1_down"
+name = "Panel de Rol (SRV / Caza)"
+keys = ["3"]
 
 [programming.m1.cells.stick_h1_left]
 button_id = "stick_h1_left"
-name = "Panel de Navegación (Izquierda)"
+name = "Panel de Navegación"
 keys = ["1"]
 
 [programming.m1.cells.stick_h1_right]
 button_id = "stick_h1_right"
-name = "Panel Interno / Sistemas (Derecha)"
+name = "Panel Interno / Sistemas"
 keys = ["4"]
 
-[programming.m1.cells.stick_h1_down]
-button_id = "stick_h1_down"
-name = "Panel de Rol / SRV / Caza (Abajo)"
-keys = ["3"]
+[programming.m1.cells.stick_h1_up]
+button_id = "stick_h1_up"
+name = "Panel de Comunicaciones"
+keys = ["2"]
 
-[programming.m1.cells.stick_h2_up]
-button_id = "stick_h2_up"
-name = "Distribuidor SYS / Sistemas"
-keys = ["Up"]
+[programming.m1.cells.stick_h2_down]
+button_id = "stick_h2_down"
+name = "Restablecer PIPs (RST)"
+keys = ["Down"]
 
 [programming.m1.cells.stick_h2_left]
 button_id = "stick_h2_left"
-name = "Distribuidor ENG / Motores"
+name = "PIPs Escudos (SYS)"
 keys = ["Left"]
 
 [programming.m1.cells.stick_h2_right]
 button_id = "stick_h2_right"
-name = "Distribuidor WEP / Armas"
+name = "PIPs Armas (WEP)"
 keys = ["Right"]
 
-[programming.m1.cells.stick_h2_down]
-button_id = "stick_h2_down"
-name = "Distribuidor RST / Equilibrar"
-keys = ["Down"]
+[programming.m1.cells.stick_h2_up]
+button_id = "stick_h2_up"
+name = "PIPs Motores (ENG)"
+keys = ["Up"]
 
-[programming.m1.cells.thr_btn_e]
-button_id = "thr_btn_e"
-name = "Parada Total de Motores (0% Throttle)"
+[programming.m1.cells.stick_pinkie]
+button_id = "stick_pinkie"
+name = "Alternar Asistencia de Vuelo (FA Off/On)"
+keys = ["Z"]
+
+[programming.m1.cells.stick_pov_down]
+button_id = "stick_pov_down"
+name = "Navegación UI Abajo"
+keys = ["S"]
+
+[programming.m1.cells.stick_pov_left]
+button_id = "stick_pov_left"
+name = "Navegación UI Izquierda"
+keys = ["A"]
+
+[programming.m1.cells.stick_pov_right]
+button_id = "stick_pov_right"
+name = "Navegación UI Derecha"
+keys = ["D"]
+
+[programming.m1.cells.stick_pov_up]
+button_id = "stick_pov_up"
+name = "Navegación UI Arriba"
+keys = ["W"]
+
+[programming.m1.cells.thr_btn_h]
+button_id = "thr_btn_h"
+name = "Parada Total de Motores (0%)"
 keys = ["X"]
 
 [programming.m1.cells.thr_btn_i]
 button_id = "thr_btn_i"
-name = "Crucero Óptimo 75% (Supercrucero)"
-keys = ["LCtrl", "7"]
+name = "Invertir Empuje (Reversa)"
+keys = ["R"]
 
-[programming.m1.cells.thr_btn_h]
-button_id = "thr_btn_h"
+[programming.m1.cells.thr_h3_down]
+button_id = "thr_h3_down"
+name = "Zona Azul Giro Óptimo 50%"
+keys = [
+    "LCtrl",
+    "5",
+]
+
+[programming.m1.cells.thr_h3_left]
+button_id = "thr_h3_left"
+name = "Aproximación Suave 25%"
+keys = [
+    "LCtrl",
+    "2",
+]
+
+[programming.m1.cells.thr_h3_right]
+button_id = "thr_h3_right"
+name = "Crucero Óptimo 75% (Supercrucero)"
+keys = [
+    "LCtrl",
+    "7",
+]
+
+[programming.m1.cells.thr_h3_up]
+button_id = "thr_h3_up"
+name = "Empuje 100% (Máximo)"
+keys = [
+    "LCtrl",
+    "0",
+]
+
+[programming.m1.cells.thr_h4_down]
+button_id = "thr_h4_down"
+name = "Blanco Anterior"
+keys = [
+    "LShift",
+    "F",
+]
+
+[programming.m1.cells.thr_h4_left]
+button_id = "thr_h4_left"
+name = "Volver / Atrás en UI"
+keys = ["Backspace"]
+
+[programming.m1.cells.thr_h4_right]
+button_id = "thr_h4_right"
+name = "Siguiente Blanco"
+keys = ["F"]
+
+[programming.m1.cells.thr_h4_up]
+button_id = "thr_h4_up"
 name = "Siguiente Sistema en Ruta"
+keys = [
+    "LCtrl",
+    "T",
+]
+
+[programming.m1.cells.thr_k1_down]
+button_id = "thr_k1_down"
+name = "Grupo de Fuego Anterior"
+keys = [
+    "LShift",
+    "N",
+]
+
+[programming.m1.cells.thr_k1_up]
+button_id = "thr_k1_up"
+name = "Siguiente Grupo de Fuego"
+keys = ["N"]
+
+[programming.m1.cells.thr_ministick_push]
+button_id = "thr_ministick_push"
+name = "Centrar Vista Libre"
+keys = ["F11"]
+
+[programming.m1.cells.thr_rty_f_push]
+button_id = "thr_rty_f_push"
+name = "Modo HUD (Combate / Análisis)"
 keys = ["M"]
+
+[programming.m1.cells.thr_rty_g_push]
+button_id = "thr_rty_g_push"
+name = "Macro: Solicitar Permiso de Aterrizaje"
+keys = []
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["1"]
+delay_ms = 0
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["E"]
+delay_ms = 220
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["E"]
+delay_ms = 120
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["Space"]
+delay_ms = 150
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["S"]
+delay_ms = 120
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["Space"]
+delay_ms = 150
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["Q"]
+delay_ms = 150
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["Q"]
+delay_ms = 120
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["1"]
+delay_ms = 150
+
+[programming.m1.cells.thr_scroll_bck]
+button_id = "thr_scroll_bck"
+name = "Pestaña UI Anterior"
+keys = ["Q"]
+
+[programming.m1.cells.thr_scroll_fwd]
+button_id = "thr_scroll_fwd"
+name = "Pestaña UI Siguiente"
+keys = ["E"]
+
+[programming.m1.cells.thr_sld]
+button_id = "thr_sld"
+name = "Desplegar / Retraer Anclajes"
+keys = ["U"]
 
 [programming.m1.cells.thr_sw_1]
 button_id = "thr_sw_1"
-name = "Salto Hiperespacio / Motor FSD"
+name = "Salto Hiperespacial (Motor FSD)"
 keys = ["J"]
+
+[programming.m1.cells.thr_sw_10]
+button_id = "thr_sw_10"
+name = "Abrir Códice / Descubrimientos"
+keys = [
+    "LCtrl",
+    "K",
+]
+
+[programming.m1.cells.thr_sw_11]
+button_id = "thr_sw_11"
+name = "Suite de Cámara Libre"
+keys = [
+    "LCtrl",
+    "LAlt",
+    "Space",
+]
+
+[programming.m1.cells.thr_sw_12]
+button_id = "thr_sw_12"
+name = "Ocultar HUD de Cámara"
+keys = [
+    "LCtrl",
+    "LAlt",
+    "G",
+]
+
+[programming.m1.cells.thr_sw_13]
+button_id = "thr_sw_13"
+name = "Fijar Compañero de Escuadrón 1"
+keys = ["F5"]
+
+[programming.m1.cells.thr_sw_14]
+button_id = "thr_sw_14"
+name = "Nav-Lock de Escuadrón"
+keys = ["F9"]
 
 [programming.m1.cells.thr_sw_2]
 button_id = "thr_sw_2"
@@ -200,7 +375,7 @@ keys = ["L"]
 
 [programming.m1.cells.thr_sw_4]
 button_id = "thr_sw_4"
-name = "Colector de Carga / Cargo Scoop"
+name = "Colector de Carga (Cargo Scoop)"
 keys = ["Home"]
 
 [programming.m1.cells.thr_sw_5]
@@ -216,223 +391,771 @@ keys = ["Delete"]
 [programming.m1.cells.thr_sw_7]
 button_id = "thr_sw_7"
 name = "Mapa de la Galaxia"
-keys = ["LShift", "M"]
+keys = [
+    "LShift",
+    "M",
+]
 
 [programming.m1.cells.thr_sw_8]
 button_id = "thr_sw_8"
 name = "Mapa del Sistema"
-keys = ["LCtrl", "M"]
+keys = [
+    "LCtrl",
+    "M",
+]
 
-[programming.m1.cells.thr_sld]
-button_id = "thr_sld"
-name = "Desplegar / Retraer Puntos de Anclaje"
-keys = ["U"]
-
-# =============================================================================
-# MODO M2: COMBATE TÁCTICO Y GUERRA ELECTRÓNICA
-# =============================================================================
+[programming.m1.cells.thr_sw_9]
+button_id = "thr_sw_9"
+name = "Alternar Líneas de Órbita"
+keys = ["O"]
 
 [programming.m2]
-name = "Combate y Ataque"
-rgb = "#ff1100"
-
-[programming.m2.cells.stick_trigger]
-button_id = "stick_trigger"
-name = "Fuego Primario (Armas Térmicas / Cinéticas)"
-keys = ["Space"]
-
-[programming.m2.cells.stick_btn_a]
-button_id = "stick_btn_a"
-name = "Fuego Secundario (Misiles / Cañones de Riel)"
-keys = ["LShift", "W"]
+name = "Minería, Exploración y SRV"
+rgb = "#0032BB"
 
 [programming.m2.cells.stick_btn_b]
 button_id = "stick_btn_b"
-name = "Fijar Blanco Al Frente"
+name = "Fijar Fragmento Mineral / Objetivo"
 keys = ["T"]
 
 [programming.m2.cells.stick_btn_c]
 button_id = "stick_btn_c"
-name = "Impulso / Boost de Combate"
-keys = ["Tab"]
+name = "Alternar Vista Libre (Headlook)"
+keys = ["F10"]
 
 [programming.m2.cells.stick_btn_d]
 button_id = "stick_btn_d"
-name = "Seleccionar Mayor Amenaza Hostil"
-keys = ["H"]
-
-[programming.m2.cells.stick_pinkie]
-button_id = "stick_pinkie"
-name = "Maniobra Vectorial FA-Off"
-keys = ["Z"]
-
-[programming.m2.cells.stick_h1_up]
-button_id = "stick_h1_up"
-name = "Ciclar Subsistema Siguiente (Planta de Energía)"
-keys = ["Y"]
+name = "Alternar Torreta SRV / Anclajes"
+keys = ["U"]
 
 [programming.m2.cells.stick_h1_down]
 button_id = "stick_h1_down"
-name = "Ciclar Subsistema Anterior"
-keys = ["LShift", "Y"]
-
-[programming.m2.cells.stick_h1_right]
-button_id = "stick_h1_right"
-name = "Siguiente Contacto Hostil"
-keys = ["G"]
+name = "Panel de Rol (SRV / Caza)"
+keys = ["3"]
 
 [programming.m2.cells.stick_h1_left]
 button_id = "stick_h1_left"
-name = "Contacto Hostil Anterior"
-keys = ["LShift", "G"]
+name = "Panel de Navegación"
+keys = ["1"]
 
-[programming.m2.cells.stick_h2_up]
-button_id = "stick_h2_up"
-name = "Energía a Escudos (SYS)"
-keys = ["Up"]
+[programming.m2.cells.stick_h1_right]
+button_id = "stick_h1_right"
+name = "Panel Interno / Sistemas"
+keys = ["4"]
+
+[programming.m2.cells.stick_h1_up]
+button_id = "stick_h1_up"
+name = "Panel de Comunicaciones"
+keys = ["2"]
+
+[programming.m2.cells.stick_h2_down]
+button_id = "stick_h2_down"
+name = "Restablecer PIPs (RST)"
+keys = ["Down"]
 
 [programming.m2.cells.stick_h2_left]
 button_id = "stick_h2_left"
-name = "Energía a Propulsores (ENG)"
+name = "PIPs Escudos (SYS)"
 keys = ["Left"]
 
 [programming.m2.cells.stick_h2_right]
 button_id = "stick_h2_right"
-name = "Energía a Armas (WEP)"
+name = "PIPs Armas / Láseres (WEP)"
 keys = ["Right"]
 
-[programming.m2.cells.stick_h2_down]
-button_id = "stick_h2_down"
-name = "Restablecer Distribuidor de Energía"
-keys = ["Down"]
+[programming.m2.cells.stick_h2_up]
+button_id = "stick_h2_up"
+name = "PIPs Motores (ENG)"
+keys = ["Up"]
 
-[programming.m2.cells.thr_btn_e]
-button_id = "thr_btn_e"
-name = "Zona Azul de Giro Óptimo (50% Throttle)"
-keys = ["LCtrl", "5"]
+[programming.m2.cells.stick_pinkie]
+button_id = "stick_pinkie"
+name = "Freno de Mano SRV / Parada 0%"
+keys = ["X"]
 
-[programming.m2.cells.thr_sw_7]
-button_id = "thr_sw_7"
-name = "Lanzador de Señuelos (Chaff Launcher)"
-keys = ["C"]
+[programming.m2.cells.stick_pov_down]
+button_id = "stick_pov_down"
+name = "Navegación UI Abajo"
+keys = ["S"]
 
-[programming.m2.cells.thr_sw_8]
-button_id = "thr_sw_8"
-name = "Eyector Térmico (Deploy Heat Sink)"
-keys = ["V"]
+[programming.m2.cells.stick_pov_left]
+button_id = "stick_pov_left"
+name = "Navegación UI Izquierda"
+keys = ["A"]
 
-[programming.m2.cells.thr_sw_9]
-button_id = "thr_sw_9"
-name = "Batería de Escudos (Shield Cell Bank)"
-keys = ["B"]
+[programming.m2.cells.stick_pov_right]
+button_id = "stick_pov_right"
+name = "Navegación UI Derecha"
+keys = ["D"]
 
-[programming.m2.cells.thr_sw_10]
-button_id = "thr_sw_10"
-name = "Contramedidas Electrónicas (ECM)"
-keys = ["LCtrl", "C"]
+[programming.m2.cells.stick_pov_up]
+button_id = "stick_pov_up"
+name = "Navegación UI Arriba"
+keys = ["W"]
 
-[programming.m2.cells.thr_sw_11]
-button_id = "thr_sw_11"
-name = "Navegación Silenciosa (Silent Running)"
-keys = ["CapsLock"]
+[programming.m2.cells.thr_btn_h]
+button_id = "thr_btn_h"
+name = "Parada Total (0%) / Freno SRV"
+keys = ["X"]
 
-[programming.m2.cells.thr_sw_12]
-button_id = "thr_sw_12"
-name = "Neutralizador de Campo de Cierre (Shutdown Field)"
-keys = ["LCtrl", "F"]
-
-[programming.m2.cells.thr_h3_up]
-button_id = "thr_h3_up"
-name = "Orden Caza SLF: Atacar mi Objetivo"
-keys = ["LAlt", "1"]
+[programming.m2.cells.thr_btn_i]
+button_id = "thr_btn_i"
+name = "Invertir Empuje Nave / SRV"
+keys = ["R"]
 
 [programming.m2.cells.thr_h3_down]
 button_id = "thr_h3_down"
-name = "Orden Caza SLF: Regresar a Bahía"
-keys = ["LAlt", "4"]
+name = "Salir de FSS / DSS"
+keys = ["F2"]
 
 [programming.m2.cells.thr_h3_left]
 button_id = "thr_h3_left"
-name = "Orden Caza SLF: Postura Defensiva"
-keys = ["LAlt", "2"]
+name = "Cambiar Cara del Planeta (DSS)"
+keys = ["F3"]
 
 [programming.m2.cells.thr_h3_right]
 button_id = "thr_h3_right"
-name = "Orden Caza SLF: Mantener Formación"
-keys = ["LAlt", "3"]
+name = "Siguiente Género Biológico (DSS)"
+keys = ["F4"]
+
+[programming.m2.cells.thr_h3_up]
+button_id = "thr_h3_up"
+name = "Entrar al Escáner FSS"
+keys = ["F1"]
+
+[programming.m2.cells.thr_h4_down]
+button_id = "thr_h4_down"
+name = "Equilibrar PIPs (2-2-2)"
+keys = ["Down"]
+
+[programming.m2.cells.thr_h4_left]
+button_id = "thr_h4_left"
+name = "Macro PIPs 2-4-0 (Velocidad)"
+keys = []
+
+[[programming.m2.cells.thr_h4_left.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.m2.cells.thr_h4_left.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_left.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_left.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_left.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_left.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[programming.m2.cells.thr_h4_right]
+button_id = "thr_h4_right"
+name = "Macro PIPs 4-2-0 (Recolección / Escudos)"
+keys = []
+
+[[programming.m2.cells.thr_h4_right.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.m2.cells.thr_h4_right.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_right.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_right.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_right.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_right.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[programming.m2.cells.thr_h4_up]
+button_id = "thr_h4_up"
+name = "Macro PIPs 2-0-4 (Minería)"
+keys = []
+
+[[programming.m2.cells.thr_h4_up.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.m2.cells.thr_h4_up.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_up.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_up.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_up.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_up.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[programming.m2.cells.thr_k1_down]
+button_id = "thr_k1_down"
+name = "Grupo de Fuego Anterior"
+keys = [
+    "LShift",
+    "N",
+]
+
+[programming.m2.cells.thr_k1_up]
+button_id = "thr_k1_up"
+name = "Siguiente Grupo de Fuego"
+keys = ["N"]
+
+[programming.m2.cells.thr_ministick_push]
+button_id = "thr_ministick_push"
+name = "Centrar Vista Libre"
+keys = ["F11"]
+
+[programming.m2.cells.thr_rty_f_push]
+button_id = "thr_rty_f_push"
+name = "Modo HUD (Análisis / Combate)"
+keys = ["M"]
+
+[programming.m2.cells.thr_rty_g_push]
+button_id = "thr_rty_g_push"
+name = "Entrar al Escáner FSS"
+keys = ["F1"]
+
+[programming.m2.cells.thr_scroll_bck]
+button_id = "thr_scroll_bck"
+name = "Zoom - (FSS / Radar)"
+keys = ["PageDown"]
+
+[programming.m2.cells.thr_scroll_fwd]
+button_id = "thr_scroll_fwd"
+name = "Zoom + (FSS / Radar)"
+keys = ["PageUp"]
 
 [programming.m2.cells.thr_sld]
 button_id = "thr_sld"
-name = "Desplegar / Retraer Puntos de Anclaje"
+name = "Herramientas de Minería / Torreta SRV"
 keys = ["U"]
 
-# =============================================================================
-# MODO S1: ATERRIZAJE, MINERÍA Y OPERACIONES PLANETARIAS / SRV
-# =============================================================================
+[programming.m2.cells.thr_sw_1]
+button_id = "thr_sw_1"
+name = "Escáner de Espectro Completo (FSS)"
+keys = ["F1"]
+
+[programming.m2.cells.thr_sw_10]
+button_id = "thr_sw_10"
+name = "Mapa del Sistema"
+keys = [
+    "LCtrl",
+    "M",
+]
+
+[programming.m2.cells.thr_sw_11]
+button_id = "thr_sw_11"
+name = "Suite de Cámara Libre"
+keys = [
+    "LCtrl",
+    "LAlt",
+    "Space",
+]
+
+[programming.m2.cells.thr_sw_12]
+button_id = "thr_sw_12"
+name = "Asistencia de Conducción SRV / FA"
+keys = ["Z"]
+
+[programming.m2.cells.thr_sw_13]
+button_id = "thr_sw_13"
+name = "Velocidad 50%"
+keys = [
+    "LCtrl",
+    "5",
+]
+
+[programming.m2.cells.thr_sw_14]
+button_id = "thr_sw_14"
+name = "Velocidad 75%"
+keys = [
+    "LCtrl",
+    "7",
+]
+
+[programming.m2.cells.thr_sw_2]
+button_id = "thr_sw_2"
+name = "Salir de Escáner FSS / DSS"
+keys = ["F2"]
+
+[programming.m2.cells.thr_sw_3]
+button_id = "thr_sw_3"
+name = "Tren de Aterrizaje"
+keys = ["L"]
+
+[programming.m2.cells.thr_sw_4]
+button_id = "thr_sw_4"
+name = "Colector de Carga (Nave / SRV)"
+keys = ["Home"]
+
+[programming.m2.cells.thr_sw_5]
+button_id = "thr_sw_5"
+name = "Faros de Nave / SRV"
+keys = ["Insert"]
+
+[programming.m2.cells.thr_sw_6]
+button_id = "thr_sw_6"
+name = "Visión Nocturna"
+keys = ["Delete"]
+
+[programming.m2.cells.thr_sw_7]
+button_id = "thr_sw_7"
+name = "Llamar / Despedir Nave (SRV)"
+keys = [
+    "LCtrl",
+    "R",
+]
+
+[programming.m2.cells.thr_sw_8]
+button_id = "thr_sw_8"
+name = "Macro: Solicitar Permiso de Aterrizaje"
+keys = []
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["1"]
+delay_ms = 0
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["E"]
+delay_ms = 220
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["E"]
+delay_ms = 120
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["Space"]
+delay_ms = 150
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["S"]
+delay_ms = 120
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["Space"]
+delay_ms = 150
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["Q"]
+delay_ms = 150
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["Q"]
+delay_ms = 120
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["1"]
+delay_ms = 150
+
+[programming.m2.cells.thr_sw_9]
+button_id = "thr_sw_9"
+name = "Mapa de la Galaxia"
+keys = [
+    "LShift",
+    "M",
+]
 
 [programming.s1]
-name = "Minería y Operaciones de Superficie"
-rgb = "#0088ff"
-
-[programming.s1.cells.stick_trigger]
-button_id = "stick_trigger"
-name = "Láser de Minería / Escáner de Composición"
-keys = ["Space"]
-
-[programming.s1.cells.stick_btn_a]
-button_id = "stick_btn_a"
-name = "Lanzador de Drones Prospector / Colector"
-keys = ["W"]
+name = "Combate Táctico"
+rgb = "#F30000"
 
 [programming.s1.cells.stick_btn_b]
 button_id = "stick_btn_b"
-name = "Seleccionar Fragmento Mineral / Objetivo"
+name = "Fijar Blanco Al Frente"
 keys = ["T"]
 
 [programming.s1.cells.stick_btn_c]
 button_id = "stick_btn_c"
-name = "Propulsores Verticales SRV / Salto"
-keys = ["Tab"]
+name = "Alternar Vista Libre (Headlook)"
+keys = ["F10"]
 
 [programming.s1.cells.stick_btn_d]
 button_id = "stick_btn_d"
-name = "Alternar Torreta SRV (Turret Mode)"
-keys = ["U"]
+name = "Seleccionar Mayor Amenaza Hostil"
+keys = ["H"]
 
-[programming.s1.cells.stick_pinkie]
-button_id = "stick_pinkie"
-name = "Freno de Mano SRV (Handbrake)"
-keys = ["X"]
+[programming.s1.cells.stick_h1_down]
+button_id = "stick_h1_down"
+name = "Subsistema Anterior"
+keys = [
+    "LShift",
+    "Y",
+]
 
-[programming.s1.cells.stick_h2_up]
-button_id = "stick_h2_up"
-name = "Distribuidor SYS / Escudos"
-keys = ["Up"]
+[programming.s1.cells.stick_h1_left]
+button_id = "stick_h1_left"
+name = "Contacto Hostil Anterior"
+keys = [
+    "LShift",
+    "G",
+]
+
+[programming.s1.cells.stick_h1_right]
+button_id = "stick_h1_right"
+name = "Siguiente Contacto Hostil"
+keys = ["G"]
+
+[programming.s1.cells.stick_h1_up]
+button_id = "stick_h1_up"
+name = "Subsistema Siguiente"
+keys = ["Y"]
+
+[programming.s1.cells.stick_h2_down]
+button_id = "stick_h2_down"
+name = "Restablecer PIPs (RST)"
+keys = ["Down"]
 
 [programming.s1.cells.stick_h2_left]
 button_id = "stick_h2_left"
-name = "Distribuidor ENG / Motores"
+name = "PIPs Escudos (SYS)"
 keys = ["Left"]
 
 [programming.s1.cells.stick_h2_right]
 button_id = "stick_h2_right"
-name = "Distribuidor WEP / Láseres de Minería"
+name = "PIPs Armas (WEP)"
 keys = ["Right"]
 
-[programming.s1.cells.stick_h2_down]
-button_id = "stick_h2_down"
-name = "Distribuidor RST / Equilibrar"
+[programming.s1.cells.stick_h2_up]
+button_id = "stick_h2_up"
+name = "PIPs Motores (ENG)"
+keys = ["Up"]
+
+[programming.s1.cells.stick_pinkie]
+button_id = "stick_pinkie"
+name = "Maniobra Vectorial FA-Off / On"
+keys = ["Z"]
+
+[programming.s1.cells.stick_pov_down]
+button_id = "stick_pov_down"
+name = "Navegación UI Abajo"
+keys = ["S"]
+
+[programming.s1.cells.stick_pov_left]
+button_id = "stick_pov_left"
+name = "Navegación UI Izquierda"
+keys = ["A"]
+
+[programming.s1.cells.stick_pov_right]
+button_id = "stick_pov_right"
+name = "Navegación UI Derecha"
+keys = ["D"]
+
+[programming.s1.cells.stick_pov_up]
+button_id = "stick_pov_up"
+name = "Navegación UI Arriba"
+keys = ["W"]
+
+[programming.s1.cells.thr_btn_h]
+button_id = "thr_btn_h"
+name = "Parada Total de Motores (0%)"
+keys = ["X"]
+
+[programming.s1.cells.thr_btn_i]
+button_id = "thr_btn_i"
+name = "Invertir Empuje (Reversa)"
+keys = ["R"]
+
+[programming.s1.cells.thr_h3_down]
+button_id = "thr_h3_down"
+name = "Orden Caza SLF: Regresar a Bahía"
+keys = ["KP0"]
+
+[programming.s1.cells.thr_h3_left]
+button_id = "thr_h3_left"
+name = "Orden Caza SLF: Postura Defensiva"
+keys = ["KP1"]
+
+[programming.s1.cells.thr_h3_right]
+button_id = "thr_h3_right"
+name = "Orden Caza SLF: Mantener Formación"
+keys = ["KP6"]
+
+[programming.s1.cells.thr_h3_up]
+button_id = "thr_h3_up"
+name = "Orden Caza SLF: Atacar mi Objetivo"
+keys = ["KP3"]
+
+[programming.s1.cells.thr_h4_down]
+button_id = "thr_h4_down"
+name = "Macro PIPs 4-2-0 (Escudo + Motor)"
+keys = []
+
+[[programming.s1.cells.thr_h4_down.steps]]
 keys = ["Down"]
+delay_ms = 0
+
+[[programming.s1.cells.thr_h4_down.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_down.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_down.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_down.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_down.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[programming.s1.cells.thr_h4_left]
+button_id = "thr_h4_left"
+name = "Macro PIPs 4-0-2 (Tanque Defensivo)"
+keys = []
+
+[[programming.s1.cells.thr_h4_left.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.s1.cells.thr_h4_left.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_left.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_left.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_left.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_left.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[programming.s1.cells.thr_h4_right]
+button_id = "thr_h4_right"
+name = "Macro PIPs 2-4-0 (Intercepción)"
+keys = []
+
+[[programming.s1.cells.thr_h4_right.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.s1.cells.thr_h4_right.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_right.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_right.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_right.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_right.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[programming.s1.cells.thr_h4_up]
+button_id = "thr_h4_up"
+name = "Macro PIPs 0-2-4 (Máximo Ataque)"
+keys = []
+
+[[programming.s1.cells.thr_h4_up.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.s1.cells.thr_h4_up.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_up.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_up.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_up.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_up.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[programming.s1.cells.thr_k1_down]
+button_id = "thr_k1_down"
+name = "Grupo de Fuego Anterior"
+keys = [
+    "LShift",
+    "N",
+]
+
+[programming.s1.cells.thr_k1_up]
+button_id = "thr_k1_up"
+name = "Siguiente Grupo de Fuego"
+keys = ["N"]
+
+[programming.s1.cells.thr_ministick_push]
+button_id = "thr_ministick_push"
+name = "Centrar Vista Libre"
+keys = ["F11"]
+
+[programming.s1.cells.thr_rty_f_push]
+button_id = "thr_rty_f_push"
+name = "Modo HUD (Combate / Análisis)"
+keys = ["M"]
+
+[programming.s1.cells.thr_rty_g_push]
+button_id = "thr_rty_g_push"
+name = "Macro: Eyector Térmico + SCB"
+keys = []
+
+[[programming.s1.cells.thr_rty_g_push.steps]]
+keys = ["V"]
+delay_ms = 0
+
+[[programming.s1.cells.thr_rty_g_push.steps]]
+keys = ["B"]
+delay_ms = 350
+
+[programming.s1.cells.thr_scroll_bck]
+button_id = "thr_scroll_bck"
+name = "Pestaña UI Anterior"
+keys = ["Q"]
+
+[programming.s1.cells.thr_scroll_fwd]
+button_id = "thr_scroll_fwd"
+name = "Pestaña UI Siguiente"
+keys = ["E"]
+
+[programming.s1.cells.thr_sld]
+button_id = "thr_sld"
+name = "Desplegar / Retraer Anclajes"
+keys = ["U"]
 
 [programming.s1.cells.thr_sw_1]
 button_id = "thr_sw_1"
-name = "Escáner de Espectro Completo (FSS)"
-keys = ["LCtrl", "F1"]
+name = "Salto Hiperespacial (Motor FSD)"
+keys = ["J"]
+
+[programming.s1.cells.thr_sw_10]
+button_id = "thr_sw_10"
+name = "Contramedidas Electrónicas (ECM)"
+keys = [
+    "LCtrl",
+    "C",
+]
+
+[programming.s1.cells.thr_sw_11]
+button_id = "thr_sw_11"
+name = "Navegación Silenciosa (Silent Running)"
+keys = [
+    "LCtrl",
+    "S",
+]
+
+[programming.s1.cells.thr_sw_12]
+button_id = "thr_sw_12"
+name = "Neutralizador de Campo (Shutdown Field)"
+keys = [
+    "LCtrl",
+    "F",
+]
+
+[programming.s1.cells.thr_sw_13]
+button_id = "thr_sw_13"
+name = "Fijar Blanco del Compañero"
+keys = ["F8"]
+
+[programming.s1.cells.thr_sw_14]
+button_id = "thr_sw_14"
+name = "Macro: Escape High-Wake (4-2-0 + Chaff + Sink + 100% + FSD)"
+keys = []
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["C"]
+delay_ms = 80
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["V"]
+delay_ms = 80
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = [
+    "LCtrl",
+    "0",
+]
+delay_ms = 80
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["J"]
+delay_ms = 120
 
 [programming.s1.cells.thr_sw_2]
 button_id = "thr_sw_2"
-name = "Escáner de Superficie Detallado (DSS)"
-keys = ["LCtrl", "F2"]
+name = "Activar Supercrucero"
+keys = ["K"]
 
 [programming.s1.cells.thr_sw_3]
 button_id = "thr_sw_3"
@@ -441,30 +1164,30 @@ keys = ["L"]
 
 [programming.s1.cells.thr_sw_4]
 button_id = "thr_sw_4"
-name = "Gancho de Carga / Cargo Scoop"
+name = "Colector de Carga (Cargo Scoop)"
 keys = ["Home"]
 
 [programming.s1.cells.thr_sw_5]
 button_id = "thr_sw_5"
-name = "Faros de Nave / SRV ( Cortas / Largas )"
+name = "Luces de la Nave"
 keys = ["Insert"]
 
 [programming.s1.cells.thr_sw_6]
 button_id = "thr_sw_6"
-name = "Visión Nocturna Planetaria"
+name = "Visión Nocturna"
 keys = ["Delete"]
 
 [programming.s1.cells.thr_sw_7]
 button_id = "thr_sw_7"
-name = "Llamar / Despedir Nave Orbital (Recall Ship)"
-keys = ["LCtrl", "R"]
+name = "Lanzador de Señuelos (Chaff)"
+keys = ["C"]
 
 [programming.s1.cells.thr_sw_8]
 button_id = "thr_sw_8"
-name = "Solicitar Permiso de Aterrizaje Rápido"
-keys = ["LCtrl", "D"]
+name = "Eyector Térmico (Heat Sink)"
+keys = ["V"]
 
-[programming.s1.cells.thr_sld]
-button_id = "thr_sld"
-name = "Desplegar / Retraer Herramientas de Minería"
-keys = ["U"]
+[programming.s1.cells.thr_sw_9]
+button_id = "thr_sw_9"
+name = "Batería de Escudos (SCB)"
+keys = ["B"]

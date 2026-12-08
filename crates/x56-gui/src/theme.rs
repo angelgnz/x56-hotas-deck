@@ -1,77 +1,210 @@
-//! Calibrated Graphite + Instrument Cyan design system for `x56-gui`.
+//! Instrumented Avionics Chassis design system for `x56-gui`.
 //!
-//! Defines the neutral Graphite surface ramp, hairlines, three text roles,
-//! single Instrument Cyan accent, off-white primary CTA, typography/spacing/radius
-//! tokens, font loading, `egui::Visuals`, frames, and shared ergonomic widgets.
+//! Defines the cool graphite chassis ramp, 1px instrument hairlines, three neutral
+//! text roles, a dynamic mode-LED accent (derived from the active X56 profile color
+//! with WCAG >= 4.5:1 contrast), crisp bezel radii, font setup, and shared widgets.
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, RichText, Stroke, Ui, Vec2,
+    self, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, RichText, Stroke, StrokeKind,
+    Ui, Vec2,
 };
 
 // ============================================================================
-// SURFACES (GRAPHITE NEUTRAL RAMP)
+// SURFACES (AVIONICS CHASSIS RAMP)
 // ============================================================================
 
-/// Deepest surface: sidebar, sunken plot/schematic canvases, keycap wells (`#0f0f10`).
-pub const COLOR_SURFACE_LOWEST: Color32 = Color32::from_rgb(0x0f, 0x0f, 0x10);
-/// Base application surface: CentralPanel, header bar, bottom dock (`#141415`).
-pub const COLOR_SURFACE: Color32 = Color32::from_rgb(0x14, 0x14, 0x15);
-/// Primary card, modal, and menu surface (`#19191b`).
-pub const COLOR_SURFACE_LOW: Color32 = Color32::from_rgb(0x19, 0x19, 0x1b);
-/// Nested sub-cards and grouped blocks (`#1e1e21`).
-pub const COLOR_SURFACE_CONTAINER: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x21);
-/// Raised resting controls: active nav row, inputs, secondary buttons (`#232325`).
-pub const COLOR_SURFACE_HIGH: Color32 = Color32::from_rgb(0x23, 0x23, 0x25);
-/// Hover state for raised controls and slider tracks (`#2c2c30`).
-pub const COLOR_SURFACE_HIGHEST: Color32 = Color32::from_rgb(0x2c, 0x2c, 0x30);
-/// Pressed state for raised controls (`#343439`).
-pub const COLOR_SURFACE_BRIGHT: Color32 = Color32::from_rgb(0x34, 0x34, 0x39);
+/// Deepest surface: sidebar, sunken plot/schematic canvases, inset wells (`#0c0d0e`).
+pub const COLOR_SURFACE_LOWEST: Color32 = Color32::from_rgb(0x0c, 0x0d, 0x0e);
+/// Base application surface: CentralPanel, header bar, bottom dock (`#121315`).
+pub const COLOR_SURFACE: Color32 = Color32::from_rgb(0x12, 0x13, 0x15);
+/// Primary card, modal, and menu surface (`#17181b`).
+pub const COLOR_SURFACE_LOW: Color32 = Color32::from_rgb(0x17, 0x18, 0x1b);
+/// Nested containers and recessed panels (`#1d1f23`).
+pub const COLOR_SURFACE_CONTAINER: Color32 = Color32::from_rgb(0x1d, 0x1f, 0x23);
+/// Raised resting controls: active nav row, inputs, secondary buttons (`#24272c`).
+pub const COLOR_SURFACE_HIGH: Color32 = Color32::from_rgb(0x24, 0x27, 0x2c);
+/// Hover state for raised controls and slider tracks (`#2d3138`).
+pub const COLOR_SURFACE_HIGHEST: Color32 = Color32::from_rgb(0x2d, 0x31, 0x38);
+/// Pressed state for raised controls (`#363b44`).
+pub const COLOR_SURFACE_BRIGHT: Color32 = Color32::from_rgb(0x36, 0x3b, 0x44);
 
 // ============================================================================
 // BORDERS, HAIRLINES & GRID
 // ============================================================================
 
-/// Subtle divider (~5% primary text opacity).
-pub const COLOR_BORDER_SUBTLE: Color32 = Color32::from_rgba_unmultiplied_const(237, 237, 237, 13);
-/// Standard structural hairline (~8% primary text opacity).
-pub const COLOR_BORDER_HAIRLINE: Color32 = Color32::from_rgba_unmultiplied_const(237, 237, 237, 20);
-/// Emphasized hover/focus hairline (~15% primary text opacity).
-pub const COLOR_BORDER_STRONG: Color32 = Color32::from_rgba_unmultiplied_const(237, 237, 237, 38);
-/// Top inset highlight for raised surfaces (~9% white).
-pub const COLOR_TOP_HIGHLIGHT: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 22);
-/// Quiet neutral plot/schematic grid line (~5.5% primary text opacity).
-pub const COLOR_GRID_HUD: Color32 = Color32::from_rgba_unmultiplied_const(237, 237, 237, 14);
+/// Subtle divider (~5.5% cool-white opacity).
+pub const COLOR_BORDER_SUBTLE: Color32 = Color32::from_rgba_unmultiplied_const(220, 224, 232, 14);
+/// Standard structural hairline (~8.5% cool-white opacity).
+pub const COLOR_BORDER_HAIRLINE: Color32 = Color32::from_rgba_unmultiplied_const(220, 224, 232, 22);
+/// Emphasized hover/focus hairline (~16% cool-white opacity).
+pub const COLOR_BORDER_STRONG: Color32 = Color32::from_rgba_unmultiplied_const(220, 224, 232, 42);
+/// Top inset highlight for raised surfaces (~8% white).
+pub const COLOR_TOP_HIGHLIGHT: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 20);
+/// Quiet neutral plot/schematic grid line (~5.5% cool-white opacity).
+pub const COLOR_GRID_HUD: Color32 = Color32::from_rgba_unmultiplied_const(220, 224, 232, 14);
 
 // ============================================================================
 // NEUTRAL TEXT ROLES (3 ROLES ONLY)
 // ============================================================================
 
-/// Primary text (`#ededed`).
-pub const COLOR_TEXT_PRIMARY: Color32 = Color32::from_rgb(0xed, 0xed, 0xed);
-/// Secondary text and captions (`#a1a1a6`).
-pub const COLOR_TEXT_SECONDARY: Color32 = Color32::from_rgb(0xa1, 0xa1, 0xa6);
-/// Muted metadata and icon rest role (`#85858b`).
-pub const COLOR_TEXT_MUTED: Color32 = Color32::from_rgb(0x85, 0x85, 0x8b);
+/// Primary text (`#eceef2`).
+pub const COLOR_TEXT_PRIMARY: Color32 = Color32::from_rgb(0xec, 0xee, 0xf2);
+/// Secondary text and captions (`#a2a6b0`).
+pub const COLOR_TEXT_SECONDARY: Color32 = Color32::from_rgb(0xa2, 0xa6, 0xb0);
+/// Muted metadata and icon rest role (`#888e99`, >= 4.5:1 on `#1d1f23`).
+pub const COLOR_TEXT_MUTED: Color32 = Color32::from_rgb(0x88, 0x8e, 0x99);
 
 // ============================================================================
-// SINGLE ACCENT & PRIMARY CTA
+// DYNAMIC MODE-LED ACCENT & PRIMARY CTA
 // ============================================================================
 
-/// Calibrated Instrument Cyan accent (`#38bdf8`).
-pub const COLOR_ACCENT: Color32 = Color32::from_rgb(0x38, 0xbd, 0xf8);
-/// Soft Instrument Cyan tint for active selection backgrounds.
-pub const COLOR_ACCENT_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(56, 189, 248, 28);
-/// Instrument Cyan border for active selections and focused controls.
-pub const COLOR_ACCENT_BORDER: Color32 = Color32::from_rgba_unmultiplied_const(56, 189, 248, 120);
-/// Dark text over solid Instrument Cyan fills (`#0a1016`).
-pub const COLOR_ON_ACCENT: Color32 = Color32::from_rgb(0x0a, 0x10, 0x16);
+const NEUTRAL_ACCENT_SOLID: Color32 = Color32::from_rgb(0xb8, 0xc2, 0xcc);
+const NEUTRAL_ACCENT_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(184, 194, 204, 26);
+const NEUTRAL_ACCENT_BORDER: Color32 = Color32::from_rgba_unmultiplied_const(184, 194, 204, 115);
+const COLOR_ON_ACCENT_DARK: Color32 = Color32::from_rgb(0x0c, 0x0d, 0x0e);
+const COLOR_ON_ACCENT_LIGHT: Color32 = Color32::from_rgb(0xf4, 0xf5, 0xf7);
 
-/// Primary CTA resting fill (`#ededed`).
-pub const COLOR_CTA_BG: Color32 = Color32::from_rgb(0xed, 0xed, 0xed);
-/// Primary CTA hover fill (`#ffffff`).
-pub const COLOR_CTA_BG_HOVER: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
-/// Primary CTA label color (`#141415`).
-pub const COLOR_CTA_TEXT: Color32 = Color32::from_rgb(0x14, 0x14, 0x15);
+/// Dynamic accent palette derived from the active X56 mode's hardware LED color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccentPalette {
+    pub solid: Color32,
+    pub soft: Color32,
+    pub border: Color32,
+    pub on_solid: Color32,
+}
+
+fn srgb_channel_to_linear(c: u8) -> f64 {
+    let s = (c as f64) / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Computes WCAG 2.1 relative luminance for an sRGB color.
+pub fn relative_luminance(c: Color32) -> f64 {
+    0.2126 * srgb_channel_to_linear(c.r())
+        + 0.7152 * srgb_channel_to_linear(c.g())
+        + 0.0722 * srgb_channel_to_linear(c.b())
+}
+
+/// Computes WCAG 2.1 contrast ratio between two opaque colors.
+pub fn contrast_ratio(a: Color32, b: Color32) -> f64 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn blend_toward_white(c: x56_proto::RgbColor, t: f64) -> Color32 {
+    let mix = |v: u8| -> u8 {
+        ((v as f64) + (255.0 - (v as f64)) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(mix(c.r), mix(c.g), mix(c.b))
+}
+
+/// Derives a contrast-safe UI accent palette from an optional X56 mode LED color.
+///
+/// Falls back to neutral instrument silver (`#B8C2CC`) when LEDs are unset or off (`max < 24`).
+/// Otherwise preserves hue while lightening toward white until contrast >= 4.8:1 against
+/// `COLOR_SURFACE_CONTAINER` (`#1d1f23`).
+pub fn derive_accent_from_led(led: Option<x56_proto::RgbColor>) -> AccentPalette {
+    let Some(c) = led else {
+        return AccentPalette {
+            solid: NEUTRAL_ACCENT_SOLID,
+            soft: NEUTRAL_ACCENT_SOFT,
+            border: NEUTRAL_ACCENT_BORDER,
+            on_solid: COLOR_ON_ACCENT_DARK,
+        };
+    };
+
+    if c.r.max(c.g).max(c.b) < 24 {
+        return AccentPalette {
+            solid: NEUTRAL_ACCENT_SOLID,
+            soft: NEUTRAL_ACCENT_SOFT,
+            border: NEUTRAL_ACCENT_BORDER,
+            on_solid: COLOR_ON_ACCENT_DARK,
+        };
+    }
+
+    let raw = Color32::from_rgb(c.r, c.g, c.b);
+    let target_ratio = 4.8;
+    let solid = if contrast_ratio(raw, COLOR_SURFACE_CONTAINER) >= target_ratio {
+        raw
+    } else {
+        let mut lo = 0.0_f64;
+        let mut hi = 1.0_f64;
+        for _ in 0..16 {
+            let mid = 0.5 * (lo + hi);
+            if contrast_ratio(blend_toward_white(c, mid), COLOR_SURFACE_CONTAINER) >= target_ratio {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        blend_toward_white(c, hi)
+    };
+
+    let on_solid = if contrast_ratio(COLOR_ON_ACCENT_DARK, solid)
+        >= contrast_ratio(COLOR_ON_ACCENT_LIGHT, solid)
+    {
+        COLOR_ON_ACCENT_DARK
+    } else {
+        COLOR_ON_ACCENT_LIGHT
+    };
+
+    AccentPalette {
+        solid,
+        soft: Color32::from_rgba_unmultiplied(solid.r(), solid.g(), solid.b(), 30),
+        border: Color32::from_rgba_unmultiplied(solid.r(), solid.g(), solid.b(), 140),
+        on_solid,
+    }
+}
+
+fn accent_storage_id() -> egui::Id {
+    egui::Id::unique("x56_active_accent")
+}
+
+/// Updates the active UI accent in `ctx` and synchronizes egui theme selection highlights.
+pub fn set_active_accent(ctx: &egui::Context, led: Option<x56_proto::RgbColor>) -> AccentPalette {
+    let palette = derive_accent_from_led(led);
+    let prev = ctx.data(|d| d.get_temp::<AccentPalette>(accent_storage_id()));
+    if prev != Some(palette) {
+        ctx.data_mut(|d| d.insert_temp(accent_storage_id(), palette));
+        ctx.style_mut_of(egui::Theme::Dark, |style| {
+            style.visuals.widgets.active.bg_stroke = Stroke::new(1.0, palette.border);
+            style.visuals.selection.bg_fill = palette.soft;
+            style.visuals.selection.stroke = Stroke::new(1.0, palette.border);
+            style.visuals.hyperlink_color = palette.solid;
+        });
+    }
+    palette
+}
+
+/// Returns the active contrast-safe mode-LED accent palette for the current `Ui`.
+pub fn accent(ui: &Ui) -> AccentPalette {
+    ui.ctx()
+        .data(|d| d.get_temp::<AccentPalette>(accent_storage_id()))
+        .unwrap_or_else(|| derive_accent_from_led(None))
+}
+
+/// Neutral mix helper for deriving dark-chassis primary CTA fills from `AccentPalette`.
+fn mix_color32(base: Color32, tint: Color32, weight: f32) -> Color32 {
+    let w = weight.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| -> u8 {
+        ((a as f32) * (1.0 - w) + (b as f32) * w)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(
+        mix(base.r(), tint.r()),
+        mix(base.g(), tint.g()),
+        mix(base.b(), tint.b()),
+    )
+}
 
 // ============================================================================
 // TONED SEMANTIC COLORS
@@ -110,9 +243,9 @@ pub const SPACE_LG: f32 = 16.0;
 pub const SPACE_XL: f32 = 20.0;
 pub const SPACE_2XL: f32 = 24.0;
 
-pub const RADIUS_KEYCAP: u8 = 4;
-pub const RADIUS_CONTROL: u8 = 8;
-pub const RADIUS_CARD: u8 = 12;
+pub const RADIUS_KEYCAP: u8 = 3;
+pub const RADIUS_CONTROL: u8 = 4;
+pub const RADIUS_CARD: u8 = 6;
 
 // ============================================================================
 // PHYSICAL SPRING MODEL
@@ -248,6 +381,8 @@ pub fn configure_theme(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 
     ctx.set_theme(egui::Theme::Dark);
+    let default_accent = derive_accent_from_led(None);
+    ctx.data_mut(|d| d.insert_temp(accent_storage_id(), default_accent));
     ctx.style_mut_of(egui::Theme::Dark, |style| {
         style.text_styles.insert(
             egui::TextStyle::Small,
@@ -304,7 +439,7 @@ pub fn configure_theme(ctx: &egui::Context) {
 
         visuals.widgets.active.bg_fill = COLOR_SURFACE_BRIGHT;
         visuals.widgets.active.weak_bg_fill = COLOR_SURFACE_BRIGHT;
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0, COLOR_ACCENT_BORDER);
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0, default_accent.border);
         visuals.widgets.active.fg_stroke = Stroke::new(1.0, COLOR_TEXT_PRIMARY);
         visuals.widgets.active.corner_radius = CornerRadius::same(RADIUS_CONTROL);
 
@@ -314,9 +449,9 @@ pub fn configure_theme(ctx: &egui::Context) {
         visuals.widgets.open.fg_stroke = Stroke::new(1.0, COLOR_TEXT_PRIMARY);
         visuals.widgets.open.corner_radius = CornerRadius::same(RADIUS_CONTROL);
 
-        visuals.selection.bg_fill = COLOR_ACCENT_SOFT;
-        visuals.selection.stroke = Stroke::new(1.0, COLOR_ACCENT_BORDER);
-        visuals.hyperlink_color = COLOR_ACCENT;
+        visuals.selection.bg_fill = default_accent.soft;
+        visuals.selection.stroke = Stroke::new(1.0, default_accent.border);
+        visuals.hyperlink_color = default_accent.solid;
 
         style.visuals = visuals;
     });
@@ -344,13 +479,22 @@ pub fn subcard_frame() -> Frame {
         .inner_margin(Margin::same(SPACE_MD as i8))
 }
 
-/// Recessed plot/schematic canvas frame (`#0f0f10`, 1px hairline, `r=8`, `12px` padding).
+/// Recessed plot/schematic canvas frame (`#0c0d0e`, 1px hairline, `r=4`, `12px` padding).
 pub fn canvas_frame() -> Frame {
     Frame::new()
         .fill(COLOR_SURFACE_LOWEST)
         .stroke(Stroke::new(1.0, COLOR_BORDER_HAIRLINE))
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(Margin::same(SPACE_MD as i8))
+}
+
+/// Flat recessed inset well (`#0c0d0e`, 1px hairline, `r=4`, `10px` padding).
+pub fn inset_well_frame() -> Frame {
+    Frame::new()
+        .fill(COLOR_SURFACE_LOWEST)
+        .stroke(Stroke::new(1.0, COLOR_BORDER_HAIRLINE))
+        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+        .inner_margin(Margin::same(10))
 }
 
 /// Left sidebar navigation frame (`#0f0f10`, `r=0`, `12x16` padding).
@@ -381,25 +525,32 @@ pub fn dock_frame() -> Frame {
 // ERGONOMIC SHARED WIDGETS
 // ============================================================================
 
-/// Primary off-white CTA button (`#ededed` bg, `#ffffff` hover, `#141415` text, `r=8`, `min_h=32`).
+/// Primary dark-avionics CTA button tinted by the active mode-LED accent (`r=4`, `min_h=32`).
 pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
+    let act = accent(ui);
+    let rest_fill = mix_color32(COLOR_SURFACE_CONTAINER, act.solid, 0.24);
+    let hover_fill = mix_color32(COLOR_SURFACE_CONTAINER, act.solid, 0.34);
+    let active_fill = mix_color32(COLOR_SURFACE_CONTAINER, act.solid, 0.18);
+
     let prev_widgets = ui.visuals().widgets.clone();
     {
         let visuals = ui.visuals_mut();
-        visuals.widgets.inactive.weak_bg_fill = COLOR_CTA_BG;
-        visuals.widgets.inactive.bg_fill = COLOR_CTA_BG;
-        visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, COLOR_CTA_TEXT);
-        visuals.widgets.hovered.weak_bg_fill = COLOR_CTA_BG_HOVER;
-        visuals.widgets.hovered.bg_fill = COLOR_CTA_BG_HOVER;
-        visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, COLOR_CTA_TEXT);
-        visuals.widgets.active.weak_bg_fill = Color32::from_rgb(0xd4, 0xd4, 0xd8);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(0xd4, 0xd4, 0xd8);
-        visuals.widgets.active.bg_stroke = Stroke::NONE;
-        visuals.widgets.active.fg_stroke = Stroke::new(1.0, COLOR_CTA_TEXT);
+        visuals.widgets.inactive.weak_bg_fill = rest_fill;
+        visuals.widgets.inactive.bg_fill = rest_fill;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, act.border);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, COLOR_TEXT_PRIMARY);
+        visuals.widgets.hovered.weak_bg_fill = hover_fill;
+        visuals.widgets.hovered.bg_fill = hover_fill;
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, act.solid);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, COLOR_TEXT_PRIMARY);
+        visuals.widgets.active.weak_bg_fill = active_fill;
+        visuals.widgets.active.bg_fill = active_fill;
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0, act.solid);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.0, COLOR_TEXT_PRIMARY);
     }
-    let rich = RichText::new(text).color(COLOR_CTA_TEXT).size(FONT_SMALL);
+    let rich = RichText::new(text)
+        .color(COLOR_TEXT_PRIMARY)
+        .size(FONT_SMALL);
     let resp = ui.add(
         egui::Button::new(rich)
             .wrap_mode(egui::TextWrapMode::Extend)
@@ -407,6 +558,15 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
             .min_size(Vec2::new(0.0, 32.0)),
     );
     ui.visuals_mut().widgets = prev_widgets;
+
+    if ui.is_rect_visible(resp.rect) {
+        let r = resp.rect;
+        ui.painter().hline(
+            (r.min.x + RADIUS_CONTROL as f32)..=(r.max.x - RADIUS_CONTROL as f32),
+            r.min.y + 1.0,
+            Stroke::new(1.0, COLOR_TOP_HIGHLIGHT),
+        );
+    }
     resp
 }
 
@@ -506,18 +666,19 @@ pub fn danger_button(ui: &mut Ui, text: &str) -> egui::Response {
     resp
 }
 
-/// Segmented selector button (`r=8`, `min_h=32`, single Instrument Cyan border when selected).
+/// Segmented selector button (`r=4`, `min_h=30`, uses the active mode-LED accent when selected).
 pub fn segmented_button(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
+    let act = accent(ui);
     let prev_widgets = ui.visuals().widgets.clone();
     {
         let visuals = ui.visuals_mut();
         if selected {
-            visuals.widgets.inactive.weak_bg_fill = COLOR_ACCENT_SOFT;
-            visuals.widgets.inactive.bg_fill = COLOR_ACCENT_SOFT;
-            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, COLOR_ACCENT_BORDER);
-            visuals.widgets.hovered.weak_bg_fill = COLOR_ACCENT_SOFT;
-            visuals.widgets.hovered.bg_fill = COLOR_ACCENT_SOFT;
-            visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, COLOR_ACCENT);
+            visuals.widgets.inactive.weak_bg_fill = act.soft;
+            visuals.widgets.inactive.bg_fill = act.soft;
+            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, act.border);
+            visuals.widgets.hovered.weak_bg_fill = act.soft;
+            visuals.widgets.hovered.bg_fill = act.soft;
+            visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, act.solid);
         } else {
             visuals.widgets.inactive.weak_bg_fill = COLOR_SURFACE_CONTAINER;
             visuals.widgets.inactive.bg_fill = COLOR_SURFACE_CONTAINER;
@@ -537,7 +698,7 @@ pub fn segmented_button(ui: &mut Ui, text: &str, selected: bool) -> egui::Respon
         egui::Button::new(rich)
             .wrap_mode(egui::TextWrapMode::Extend)
             .corner_radius(CornerRadius::same(RADIUS_CONTROL))
-            .min_size(Vec2::new(0.0, 32.0)),
+            .min_size(Vec2::new(0.0, 30.0)),
     );
     ui.visuals_mut().widgets = prev_widgets;
     resp
@@ -573,18 +734,19 @@ pub fn keycap(ui: &mut Ui, text: &str) {
     }
 }
 
-/// Tactile selector detent for M1 / M2 / S1 mode switches (`r=8`, `min_h=28`).
+/// Tactile selector detent for M1 / M2 / S1 mode switches (`r=4`, `min_h=28`).
 pub fn mode_detent(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
+    let act = accent(ui);
     let prev_widgets = ui.visuals().widgets.clone();
     {
         let visuals = ui.visuals_mut();
         if selected {
-            visuals.widgets.inactive.weak_bg_fill = COLOR_ACCENT_SOFT;
-            visuals.widgets.inactive.bg_fill = COLOR_ACCENT_SOFT;
-            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, COLOR_ACCENT_BORDER);
-            visuals.widgets.hovered.weak_bg_fill = COLOR_ACCENT_SOFT;
-            visuals.widgets.hovered.bg_fill = COLOR_ACCENT_SOFT;
-            visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, COLOR_ACCENT);
+            visuals.widgets.inactive.weak_bg_fill = act.soft;
+            visuals.widgets.inactive.bg_fill = act.soft;
+            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, act.border);
+            visuals.widgets.hovered.weak_bg_fill = act.soft;
+            visuals.widgets.hovered.bg_fill = act.soft;
+            visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, act.solid);
         } else {
             visuals.widgets.inactive.weak_bg_fill = COLOR_SURFACE_HIGH;
             visuals.widgets.inactive.bg_fill = COLOR_SURFACE_HIGH;
@@ -595,7 +757,7 @@ pub fn mode_detent(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
         }
     }
     let text_col = if selected {
-        COLOR_ACCENT
+        act.solid
     } else {
         COLOR_TEXT_SECONDARY
     };
@@ -620,6 +782,21 @@ pub fn mode_detent(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
         );
     }
     resp
+}
+
+/// Crisp square LED hardware swatch (`r=2`) with a 1px hairline border.
+pub fn led_swatch(ui: &mut Ui, color: Color32, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(2), color);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(2),
+            Stroke::new(1.0, COLOR_BORDER_STRONG),
+            StrokeKind::Inside,
+        );
+    }
 }
 
 /// Flat circular status dot with no glow or shadow.
@@ -667,4 +844,40 @@ pub fn section_heading(ui: &mut Ui, text: &str) {
             .color(COLOR_TEXT_PRIMARY)
             .size(FONT_HEADING),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use x56_proto::RgbColor;
+
+    #[test]
+    fn mode_led_accents_meet_wcag_contrast_on_surface_and_text() {
+        let test_colors = [
+            Some(RgbColor::new(0x78, 0x00, 0xB6)), // Elite M1 violet
+            Some(RgbColor::new(0x00, 0x32, 0xBB)), // Elite M2 blue
+            Some(RgbColor::new(0xF3, 0x00, 0x00)), // Elite S1 red
+            Some(RgbColor::new(0x00, 0xFF, 0x44)), // HUD green
+            Some(RgbColor::new(0xFF, 0xFF, 0xFF)), // Pure white
+            Some(RgbColor::new(0x00, 0x00, 0x00)), // LEDs off fallback
+            None,                                  // Unset fallback
+        ];
+
+        for led in test_colors {
+            let p = derive_accent_from_led(led);
+            let bg_ratio = contrast_ratio(p.solid, COLOR_SURFACE_CONTAINER);
+            assert!(
+                bg_ratio >= 4.5,
+                "LED {led:?} solid {:?} contrast {bg_ratio:.2} < 4.5 against surface",
+                p.solid
+            );
+            let on_ratio = contrast_ratio(p.on_solid, p.solid);
+            assert!(
+                on_ratio >= 4.5,
+                "LED {led:?} on_solid {:?} contrast {on_ratio:.2} < 4.5 against solid {:?}",
+                p.on_solid,
+                p.solid
+            );
+        }
+    }
 }

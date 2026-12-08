@@ -22,7 +22,7 @@ use crate::tabs::programming::{
     ProgrammingTab, SchematicNode,
 };
 use crate::theme::{
-    self, COLOR_ACCENT, COLOR_BORDER_HAIRLINE, COLOR_BORDER_SUBTLE, COLOR_GRID_HUD, COLOR_POSITIVE,
+    self, COLOR_BORDER_HAIRLINE, COLOR_BORDER_SUBTLE, COLOR_GRID_HUD, COLOR_POSITIVE,
     COLOR_SURFACE_HIGH, COLOR_SURFACE_LOWEST, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
     COLOR_TEXT_SECONDARY, COLOR_WARNING, FONT_META, FONT_SMALL, RADIUS_CONTROL, SPACE_MD, SPACE_SM,
     SPACE_XS,
@@ -30,7 +30,6 @@ use crate::theme::{
 
 const AXIS_MOVE_THRESHOLD: f64 = 0.08;
 const TWIST_ARC_HALF_SPAN_RAD: f32 = 3.0 * FRAC_PI_4; // 135 deg -> 270 deg total sweep
-const VECTOR_LINE_STROKE: Color32 = Color32::from_rgba_unmultiplied_const(56, 189, 248, 120);
 
 /// All 13 analog axis identifiers tracked during a hardware verification session.
 pub const ALL_TRACKED_AXES: [&str; 13] = [
@@ -337,7 +336,7 @@ impl HardwareTestTab {
                         ui,
                         &x56_core::t!("live-test-mode"),
                         snapshot.active_mode.as_str(),
-                        COLOR_ACCENT,
+                        COLOR_TEXT_PRIMARY,
                     );
                 });
             });
@@ -369,19 +368,19 @@ impl HardwareTestTab {
 
                 ui.label(
                     RichText::new(thr_s)
-                        .color(progress_color(thr_tested, thr_total))
+                        .color(progress_color(ui, thr_tested, thr_total))
                         .size(FONT_META)
                         .monospace(),
                 );
                 ui.label(
                     RichText::new(stick_s)
-                        .color(progress_color(stick_tested, stick_total))
+                        .color(progress_color(ui, stick_tested, stick_total))
                         .size(FONT_META)
                         .monospace(),
                 );
                 ui.label(
                     RichText::new(axes_s)
-                        .color(progress_color(axes_tested, axes_total))
+                        .color(progress_color(ui, axes_tested, axes_total))
                         .size(FONT_META)
                         .monospace(),
                 );
@@ -465,7 +464,7 @@ impl HardwareTestTab {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("{tested_cnt}/{total_cnt}"))
-                            .color(progress_color(tested_cnt, total_cnt))
+                            .color(progress_color(ui, tested_cnt, total_cnt))
                             .size(FONT_META)
                             .monospace(),
                     );
@@ -493,7 +492,7 @@ impl HardwareTestTab {
                 let avail_w = ui.available_width();
                 ui.set_width(avail_w);
                 let aspect = 790.0 / 1180.0;
-                let canvas_height = (avail_w * aspect).clamp(120.0, 440.0);
+                let canvas_height = (avail_w * aspect).clamp(120.0, 400.0);
                 let canvas_width = (canvas_height / aspect).min(avail_w);
                 let canvas_size = Vec2::new(canvas_width, canvas_height);
                 let (response, painter) = ui
@@ -527,6 +526,7 @@ impl HardwareTestTab {
                     profile,
                     mode: snapshot.active_mode,
                     highlighted_ids: Some(&self.tested_buttons),
+                    accent: theme::accent(ui),
                 };
 
                 match device {
@@ -557,7 +557,10 @@ impl HardwareTestTab {
                         let is_pressed = snapshot.pressed_buttons.contains(node.id);
                         let is_tested = self.tested_buttons.contains(node.id);
                         let (status_str, status_col) = if is_pressed {
-                            (x56_core::t!("hwtest-status-pressed"), COLOR_ACCENT)
+                            (
+                                x56_core::t!("hwtest-status-pressed"),
+                                theme::accent(ui).solid,
+                            )
                         } else if is_tested {
                             (x56_core::t!("hwtest-status-tested"), COLOR_POSITIVE)
                         } else {
@@ -670,8 +673,8 @@ impl HardwareTestTab {
     }
 
     fn render_stick_main_gimbal_subcard(&self, ui: &mut Ui, width: f32, live_axes: &LiveAxesState) {
-        theme::subcard_frame().show(ui, |ui| {
-            let inner_w = (width - 2.0 * SPACE_MD - 2.0).max(80.0);
+        theme::inset_well_frame().show(ui, |ui| {
+            let inner_w = (width - 22.0).max(80.0);
             ui.vertical(|ui| {
                 ui.set_max_width(inner_w);
                 ui.set_width(inner_w);
@@ -713,8 +716,8 @@ impl HardwareTestTab {
         push_tested: bool,
         axes_tested: bool,
     ) {
-        theme::subcard_frame().show(ui, |ui| {
-            let inner_w = (width - 2.0 * SPACE_MD - 2.0).max(80.0);
+        theme::inset_well_frame().show(ui, |ui| {
+            let inner_w = (width - 22.0).max(80.0);
             ui.vertical(|ui| {
                 ui.set_max_width(inner_w);
                 ui.set_width(inner_w);
@@ -791,7 +794,7 @@ impl HardwareTestTab {
 
             ui.add_space(SPACE_SM);
 
-            theme::subcard_frame().show(ui, |ui| {
+            theme::inset_well_frame().show(ui, |ui| {
                 let sub_w = ui.available_width().max(100.0);
                 ui.set_width(sub_w);
                 let any_rot_tested = ["rotary_1", "rotary_2", "rotary_3", "rotary_4"]
@@ -958,11 +961,11 @@ pub fn vector_polar_coords(x: f32, y: f32) -> (f32, f32) {
     (mag, deg)
 }
 
-fn progress_color(tested: usize, total: usize) -> Color32 {
+fn progress_color(ui: &Ui, tested: usize, total: usize) -> Color32 {
     if total > 0 && tested >= total {
         COLOR_POSITIVE
     } else if tested > 0 {
-        COLOR_ACCENT
+        theme::accent(ui).solid
     } else {
         COLOR_TEXT_SECONDARY
     }
@@ -973,7 +976,7 @@ fn render_subcard_title_with_status(ui: &mut Ui, title: &str, tested: bool) {
     ui.horizontal(|ui| {
         ui.set_max_width(row_w);
         ui.set_width(row_w);
-        let title_w = (row_w - 14.0).max(40.0);
+        let title_w = (row_w - 44.0).max(40.0);
         ui.allocate_ui_with_layout(
             Vec2::new(title_w, 18.0),
             Layout::top_down(Align::Min),
@@ -989,12 +992,14 @@ fn render_subcard_title_with_status(ui: &mut Ui, title: &str, tested: bool) {
             },
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let col = if tested {
-                COLOR_POSITIVE
-            } else {
-                COLOR_TEXT_MUTED
-            };
-            theme::status_dot(ui, col, 6.0);
+            if tested {
+                ui.label(
+                    RichText::new(x56_core::t!("hwtest-axis-ok"))
+                        .color(COLOR_POSITIVE)
+                        .size(FONT_META)
+                        .monospace(),
+                );
+            }
         });
     });
 }
@@ -1151,19 +1156,20 @@ fn draw_gimbal_with_twist_z(
         }
 
         // Active Z twist arc + marker dot
+        let act = theme::accent(ui);
         draw_arc_polyline(
             &painter,
             center,
             outer_r,
             z_zero_rad,
             z_cur_rad,
-            Stroke::new(3.0, COLOR_ACCENT),
+            Stroke::new(3.0, act.solid),
         );
         let z_tip = Pos2::new(
             center.x + outer_r * z_cur_rad.cos(),
             center.y + outer_r * z_cur_rad.sin(),
         );
-        painter.circle_filled(z_tip, 3.5, COLOR_ACCENT);
+        painter.circle_filled(z_tip, 3.5, act.solid);
 
         // Inner X/Y gimbal rings and crosshair
         painter.circle_stroke(center, gimbal_r, Stroke::new(1.0, COLOR_GRID_HUD));
@@ -1186,8 +1192,8 @@ fn draw_gimbal_with_twist_z(
         let gx = x.clamp(-1.0, 1.0);
         let gy = y.clamp(-1.0, 1.0);
         let dot_pos = Pos2::new(center.x + gx * gimbal_r, center.y - gy * gimbal_r);
-        painter.line_segment([center, dot_pos], Stroke::new(1.2, VECTOR_LINE_STROKE));
-        painter.circle_filled(dot_pos, 4.5, COLOR_ACCENT);
+        painter.line_segment([center, dot_pos], Stroke::new(1.2, act.border));
+        painter.circle_filled(dot_pos, 4.5, act.solid);
 
         painter.text(
             Pos2::new(center.x, r.max.y - 10.0),
@@ -1254,14 +1260,15 @@ fn draw_gimbal_2d(
             Stroke::new(1.0, COLOR_BORDER_SUBTLE),
         );
 
+        let act = theme::accent(ui);
         let gx = x.clamp(-1.0, 1.0);
         let gy = y.clamp(-1.0, 1.0);
         let dot_pos = Pos2::new(center.x + gx * half, center.y - gy * half);
-        painter.line_segment([center, dot_pos], Stroke::new(1.2, VECTOR_LINE_STROKE));
+        painter.line_segment([center, dot_pos], Stroke::new(1.2, act.border));
         let dot_col = if push_pressed {
             COLOR_POSITIVE
         } else {
-            COLOR_ACCENT
+            act.solid
         };
         painter.circle_filled(dot_pos, 4.5, dot_col);
 
@@ -1309,7 +1316,7 @@ fn draw_vertical_throttle_bars(
         let col_w = 58.0;
         let gap = 20.0;
         let total_w = col_w * 2.0 + gap;
-        let bar_h = 152.0;
+        let bar_h = 116.0;
         let bar_w = 34.0;
 
         ui.allocate_ui_with_layout(
@@ -1368,7 +1375,11 @@ fn draw_vertical_throttle_bars(
                                     Pos2::new(inner.min.x, inner.max.y - fill_h),
                                     inner.max,
                                 );
-                                painter.rect_filled(fill_rect, CornerRadius::same(2), COLOR_ACCENT);
+                                painter.rect_filled(
+                                    fill_rect,
+                                    CornerRadius::same(2),
+                                    theme::accent(ui).solid,
+                                );
                                 painter.line_segment(
                                     [
                                         Pos2::new(fill_rect.min.x, fill_rect.min.y),
@@ -1446,13 +1457,14 @@ fn draw_circular_rotary_gauge(
         }
 
         // Active sweep from 12 o'clock (0.0) to current angle
+        let act = theme::accent(ui);
         draw_arc_polyline(
             &painter,
             center,
             arc_r,
             zero_rad,
             cur_rad,
-            Stroke::new(3.5, COLOR_ACCENT),
+            Stroke::new(3.5, act.solid),
         );
 
         // Radial needle
@@ -1461,7 +1473,7 @@ fn draw_circular_rotary_gauge(
             center.y + (arc_r - 2.0) * cur_rad.sin(),
         );
         painter.line_segment([center, needle_tip], Stroke::new(2.0, COLOR_TEXT_PRIMARY));
-        painter.circle_filled(needle_tip, 2.5, COLOR_ACCENT);
+        painter.circle_filled(needle_tip, 2.5, act.solid);
 
         // Center hub (lights up in COLOR_POSITIVE for push-capable rotaries F/G)
         let (hub_fill, hub_stroke) = match (push_pressed, push_tested) {

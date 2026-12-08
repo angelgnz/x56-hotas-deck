@@ -600,4 +600,123 @@ mod tests {
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
+
+    #[test]
+    fn elite_dangerous_profile_is_valid_complete_and_conflict_free() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let toml_path = manifest_dir
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("elite_dangerous_profile.toml");
+
+        let prof = FullProfile::load_from_file(&toml_path)
+            .expect("elite_dangerous_profile.toml debe parsear limpiamente");
+        assert_eq!(prof.version, 1);
+
+        let stick = prof.stick.as_ref().expect("sección [stick] presente");
+        assert_eq!(stick.rgb.as_deref(), Some("#7800B6"));
+        crate::parse_color(stick.rgb.as_deref().expect("stick rgb")).expect("stick rgb válido");
+        assert_eq!(stick.axes.len(), 3);
+        for axis in &stick.axes {
+            axis.to_axis_config(0x8000)
+                .expect("eje de stick válido para protocolo");
+        }
+
+        let throttle = prof.throttle.as_ref().expect("sección [throttle] presente");
+        assert_eq!(throttle.rgb.as_deref(), Some("#7800B6"));
+        crate::parse_color(throttle.rgb.as_deref().expect("throttle rgb"))
+            .expect("throttle rgb válido");
+        assert_eq!(throttle.axes.len(), 6);
+        for axis in &throttle.axes {
+            axis.to_axis_config(0)
+                .expect("eje de throttle válido para protocolo");
+        }
+
+        let prog = prof
+            .programming
+            .as_ref()
+            .expect("sección [programming] presente");
+
+        let m1 = prog.bindings_for(crate::ModeSlot::M1);
+        assert_eq!(m1.rgb.as_deref(), Some("#7800B6"));
+        crate::parse_color(m1.rgb.as_deref().expect("m1 rgb")).expect("m1 rgb válido");
+
+        let m2 = prog.bindings_for(crate::ModeSlot::M2);
+        assert_eq!(m2.rgb.as_deref(), Some("#0032BB"));
+        crate::parse_color(m2.rgb.as_deref().expect("m2 rgb")).expect("m2 rgb válido");
+        assert!(m2.name.as_deref().is_some_and(|n| n.contains("Minería")));
+        assert_eq!(
+            m2.cells.get("thr_sw_1").map(|c| c.keys.as_slice()),
+            Some(&["F1".to_string()][..])
+        );
+
+        let s1 = prog.bindings_for(crate::ModeSlot::S1);
+        assert_eq!(s1.rgb.as_deref(), Some("#F30000"));
+        crate::parse_color(s1.rgb.as_deref().expect("s1 rgb")).expect("s1 rgb válido");
+        assert!(s1.name.as_deref().is_some_and(|n| n.contains("Combate")));
+        assert_eq!(
+            s1.cells.get("thr_sw_7").map(|c| c.keys.as_slice()),
+            Some(&["C".to_string()][..])
+        );
+
+        let valid_ids: std::collections::HashSet<String> = crate::all_button_descriptors()
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        let native_holds: std::collections::HashSet<&str> =
+            ["stick_trigger", "stick_btn_a", "thr_btn_e"]
+                .into_iter()
+                .collect();
+
+        for mode in crate::ModeSlot::ALL {
+            let bindings = prog.bindings_for(mode);
+            assert_eq!(
+                bindings.cells.len(),
+                48,
+                "el modo {:?} debe mapear exactamente los 48 botones uinput",
+                mode
+            );
+            for (btn_id, cell) in &bindings.cells {
+                assert!(
+                    valid_ids.contains(btn_id),
+                    "button_id desconocido '{}' en modo {:?}",
+                    btn_id,
+                    mode
+                );
+                assert!(
+                    !native_holds.contains(btn_id.as_str()),
+                    "el botón nativo '{}' no debe asignarse en uinput (modo {:?})",
+                    btn_id,
+                    mode
+                );
+                assert!(
+                    cell.is_assigned(),
+                    "la celda '{}' en modo {:?} debe tener teclas o pasos",
+                    btn_id,
+                    mode
+                );
+                for k in &cell.keys {
+                    assert!(
+                        crate::buttons::is_valid_key_name(k),
+                        "tecla inválida '{}' en {}.keys ({:?})",
+                        k,
+                        btn_id,
+                        mode
+                    );
+                }
+                for step in &cell.steps {
+                    for k in &step.keys {
+                        assert!(
+                            crate::buttons::is_valid_key_name(k),
+                            "tecla inválida '{}' en {}.steps ({:?})",
+                            k,
+                            btn_id,
+                            mode
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
