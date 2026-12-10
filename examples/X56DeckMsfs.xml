@@ -1,0 +1,208 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Model Name="X56DeckMsfs">
+	<Version Num="1" />
+	<FriendlyName PlatformAvailability="15">X56DeckMsfs</FriendlyName>
+	<!-- X56 HOTAS Deck preset for Microsoft Flight Simulator 2020/2024 (Interface 0 axes + native holds + uinput keyboard layer) -->
+	<Device ProductName="Saitek Pro Flight X-56 Rhino Stick" GUID="{22210738-0000-0000-0000-504944564944}" ProductID="8737" CompositeID="0">
+		<Axes>
+			<Axis AxisName="X" AxisSensitivy="0" AxisSensitivyMinus="0" AxisDeadZone="2" AxisOutDeadZone="0" AxisResponseRate="-1" />
+			<Axis AxisName="Y" AxisSensitivy="0" AxisSensitivyMinus="0" AxisDeadZone="2" AxisOutDeadZone="0" AxisResponseRate="-1" />
+			<Axis AxisName="Rudder" AxisSensitivy="0" AxisSensitivyMinus="0" AxisDeadZone="3" AxisOutDeadZone="0" AxisResponseRate="-1" />
+		</Axes>
+		<Context Name="PLANE">
+			<!-- Flight Axes (Interface 0) -->
+			<Action ActionName="KEY_AXIS_AILERONS_SET" Flag="4">
+				<Scale Value="1.0" />
+				<Deadzone Value="0.02" />
+				<Primary>
+					<KEY Information="Joystick L-Axis X">1024</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_AXIS_ELEVATOR_SET" Flag="4">
+				<Scale Value="1.0" />
+				<Deadzone Value="0.02" />
+				<Primary>
+					<KEY Information="Joystick L-Axis Y">1025</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_AXIS_RUDDER_SET" Flag="4">
+				<Scale Value="1.0" />
+				<Deadzone Value="0.03" />
+				<Primary>
+					<KEY Information="Joystick R-Axis Z">1029</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_THROTTLE_SET" Flag="4">
+				<Scale Value="1.0" />
+				<Deadzone Value="0.01" />
+				<Primary>
+					<KEY Information="Joystick Slider X">1030</KEY>
+				</Primary>
+			</Action>
+
+			<!-- Native Interface 0 Holds -->
+			<Action ActionName="KEY_BRAKES" Flag="2">
+				<Primary>
+					<KEY Information="Joystick Button 1">BUTTON_1</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_PARKING_BRAKES" Flag="2">
+				<Primary>
+					<KEY Information="Joystick Button 2">BUTTON_2</KEY>
+				</Primary>
+			</Action>
+
+			<!-- Keyboard Layer (uinput) -->
+			<Action ActionName="KEY_GEAR_TOGGLE" Flag="2">
+				<Scale Value="1.0" />
+				<Deadzone Value="0.0" />
+				<Primary>
+					<KEY Information="G">34</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_FLAPS_UP" Flag="2">
+				<Primary>
+					<KEY Information="F5">63</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_FLAPS_DECR" Flag="2">
+				<Primary>
+					<KEY Information="F6">64</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_FLAPS_INCR" Flag="2">
+				<Primary>
+					<KEY Information="F7">65</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_FLAPS_DOWN" Flag="2">
+				<Primary>
+					<KEY Information="F8">66</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_SPOILERS_TOGGLE" Flag="2">
+				<Primary>
+					<KEY Information="Slash">53</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_AP_MASTER" Flag="2">
+				<Primary>
+					<KEY Information="Z">44</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_AP_HDG_HOLD" Flag="2">
+				<Primary>
+					<KEY Information="LCtrl">29</KEY>
+					<KEY Information="H">35</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_AP_ALT_HOLD" Flag="2">
+				<Primary>
+					<KEY Information="LCtrl">29</KEY>
+					<KEY Information="Z">44</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_AP_NAV1_HOLD" Flag="2">
+				<Primary>
+					<KEY Information="LCtrl">29</KEY>
+					<KEY Information="N">49</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_ALL_LIGHTS_TOGGLE" Flag="2">
+				<Primary>
+					<KEY Information="L">38</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_LANDING_LIGHTS_TOGGLE" Flag="2">
+				<Primary>
+					<KEY Information="LCtrl">29</KEY>
+					<KEY Information="L">38</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_STROBES_TOGGLE" Flag="2">
+				<Primary>
+					<KEY Information="O">24</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_TOGGLE_NAV_LIGHTS" Flag="2">
+				<Primary>
+					<KEY Information="LAlt">56</KEY>
+					<KEY Information="N">49</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_TOGGLE_BEACON_LIGHTS" Flag="2">
+				<Primary>
+					<KEY Information="LAlt">56</KEY>
+					<KEY Information="B">48</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_ELEV_TRIM_UP" Flag="2">
+				<Primary>
+					<KEY Information="KP1">79</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_ELEV_TRIM_DN" Flag="2">
+				<Primary>
+					<KEY Information="KP7">71</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_BAROMETRIC" Flag="2">
+				<Primary>
+					<KEY Information="B">48</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_VIEW_COCKPIT_EXTERNAL_TOGGLE" Flag="2">
+				<Primary>
+					<KEY Information="End">107</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_ENGINE_AUTO_START" Flag="2">
+				<Primary>
+					<KEY Information="LCtrl">29</KEY>
+					<KEY Information="E">18</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_MIXTURE_RICH" Flag="2">
+				<Primary>
+					<KEY Information="LCtrl">29</KEY>
+					<KEY Information="LShift">42</KEY>
+					<KEY Information="F4">62</KEY>
+				</Primary>
+			</Action>
+			<Action ID="KEY_TOGGLE_THRUST_REVERSERS">
+				<Primary>
+					<KEY Id="KEY_F2" />
+				</Primary>
+			</Action>
+		</Context>
+		<Context Name="MENU">
+			<Action ActionName="MENU_SELECT" Flag="2">
+				<Primary>
+					<KEY Information="Enter">28</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="MENU_BACK" Flag="2">
+				<Primary>
+					<KEY Information="Esc">1</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="MENU_RESET_CAMERA" Flag="2">
+				<Primary>
+					<KEY Information="Space">57</KEY>
+				</Primary>
+			</Action>
+		</Context>
+		<Context Name="DRONE">
+			<Action ActionName="KEY_DRONE_RESET" Flag="2">
+				<Primary>
+					<KEY Information="R">19</KEY>
+				</Primary>
+			</Action>
+			<Action ActionName="KEY_DRONE_FOLLOW" Flag="2">
+				<Primary>
+					<KEY Information="Tab">15</KEY>
+				</Primary>
+			</Action>
+		</Context>
+	</Device>
+</Model>

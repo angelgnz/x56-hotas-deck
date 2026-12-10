@@ -15,6 +15,8 @@ nav-doctor = Profiles & diagnostics
 nav-doctor-subtitle = TOML profiles and system checks
 nav-test = Hardware test
 nav-test-subtitle = Live button and axis tester
+nav-simulators = Simulators
+nav-simulators-subtitle = Export and sync game profiles
 
 # Header Bar Actions & Status
 header-profile = Profile
@@ -711,3 +713,77 @@ hwtest-status-pressed = Pressed
 hwtest-axis-ok = OK
 hwtest-last-button = Last button: { $name } ({ $id })
 hwtest-last-button-none = Last button: None — press any control to verify
+
+# Elite Dangerous (.binds) Integration & Cell Actions
+prog-editor-ed-actions = ED:
+prog-editor-ed-actions-hint = LandingGearToggle, ...
+prog-editor-ed-badge = ED: { $actions }
+
+elite-section-title = Elite Dangerous (.binds)
+elite-bindings-dir-label = Bindings folder:
+elite-not-detected = Not detected (using built-in template)
+elite-refresh = Refresh
+elite-browse-binds = Browse .binds
+elite-preset-select-label = Template / active .binds:
+elite-preset-builtin = Built-in template (X56DeckComplete 4.2)
+elite-preset-active-tag = [active]
+elite-preset-name-label = Export preset name:
+elite-opt-strip-conflicts = Strip conflicting Interface 0 X56 buttons
+elite-opt-activate-preset = Activate in StartPreset.4.start
+elite-opt-create-backup = Create .bak backup before overwriting
+elite-btn-audit = Audit
+elite-btn-import-link = Link / Import to TOML
+elite-btn-export-binds = Export .binds...
+elite-btn-inject-proton = Inject into Proton
+elite-errors-log-warning = BindingLoadingErrors.log detected: { $log }
+elite-audit-summary = Coverage: { $matched }/{ $total } · Explicit ED: { $explicit } · Native Hold: { $holds }
+elite-audit-conflicts = Interface 0 conflicts: { $count }
+elite-audit-missing = Missing keys in .binds: { $count }
+elite-audit-mismatches = Action mismatches: { $count }
+elite-audit-clean = Audit clean — no Interface 0 conflicts or missing keys
+elite-status-audit-ok = Audit complete: { $matched }/{ $total } cells matched
+elite-status-audit-issues = Audit found issues ({ $conflicts } conflicts, { $missing } missing, { $mismatches } mismatches)
+elite-status-import-ok = Linked { $linked } cells and synced { $synced } keys from .binds
+elite-status-export-ok = Exported .binds ({ $updated } actions updated) to { $path }
+elite-status-inject-ok = Injected '{ $preset }' ({ $updated } actions, { $stripped } conflicts stripped) into { $path }
+elite-status-err = Elite integration error: { $err }
+elite-filter-binds = Elite Dangerous bindings (*.binds)
+elite-dialog-pick-title = Select Elite Dangerous .binds file
+elite-dialog-save-title = Export Elite Dangerous .binds file
+
+# Multi-Simulator View & Dynamic Cell Actions
+prog-editor-game-actions = { $code }:
+prog-editor-game-badge = { $code }: { $actions }
+
+sim-master-title = Simulators
+sim-group-detected = Detected on system
+sim-group-catalog = All simulators / Manual
+sim-status-detected = Detected
+sim-status-manual = Manual
+sim-status-coming-soon = Coming soon
+sim-badge-profile-target = Active profile target
+sim-btn-set-profile-target = Set as profile target
+sim-coming-soon-title = Adapter in roadmap
+sim-coming-soon-desc = This simulator is scheduled for a future adapter. Native format: { $format } ({ $platform }).
+sim-coming-soon-subtarget = Supports per-aircraft / per-module sub-targets.
+sim-config-dir-label = Config folder:
+sim-file-select-label = Template / active file:
+sim-builtin-template = Built-in template
+sim-subtarget-label = Aircraft / Module:
+sim-btn-browse-file = Browse...
+sim-btn-export-file = Export file...
+sim-btn-inject-game = Inject into game
+sim-status-target-updated = Active profile target simulator set to { $name }
+sim-status-not-implemented = { $name } adapter is coming soon
+sim-opt-activate-sc = Also update live Profiles/default/actionmaps.xml
+sim-not-detected = Not detected (using built-in template)
+sim-dialog-pick-title = Select simulator bindings file
+sim-dialog-save-title = Export simulator bindings file
+sim-status-import-ok = Linked { $linked } cells and synced { $synced } keys from { $game }
+sim-status-export-ok = Exported { $game } bindings ({ $updated } actions updated) to { $path }
+sim-status-inject-ok = Injected '{ $preset }' into { $game } ({ $updated } actions, { $stripped } conflicts stripped) at { $path }
+sim-status-err = { $game } error: { $err }
+sim-audit-summary = Coverage: { $matched }/{ $total } · Explicit { $code }: { $explicit } · Native Hold: { $holds }
+sim-audit-missing = Missing keys in { $game }: { $count }
+sim-opt-activate-il2 = Also update live current.actions
+sim-opt-activate-xplane = Also update live X-Plane Keys.prf

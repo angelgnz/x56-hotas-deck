@@ -14,6 +14,8 @@ nav-doctor = Perfiles y diagnóstico
 nav-doctor-subtitle = Perfiles TOML y diagnóstico
 nav-test = Prueba de hardware
 nav-test-subtitle = Prueba en vivo de botones y ejes
+nav-simulators = Simuladores
+nav-simulators-subtitle = Exportar y sincronizar con juegos
 
 # Acciones y Estado de Barra Superior
 header-profile = Perfil
@@ -710,3 +712,77 @@ hwtest-status-pressed = Pulsado
 hwtest-axis-ok = OK
 hwtest-last-button = Último botón: { $name } ({ $id })
 hwtest-last-button-none = Último botón: Ninguno — pulsa cualquier control para verificar
+
+# Integración Elite Dangerous (.binds) y Acciones de Celda
+prog-editor-ed-actions = ED:
+prog-editor-ed-actions-hint = LandingGearToggle, ...
+prog-editor-ed-badge = ED: { $actions }
+
+elite-section-title = Elite Dangerous (.binds)
+elite-bindings-dir-label = Carpeta Bindings:
+elite-not-detected = No detectada (usando plantilla integrada)
+elite-refresh = Actualizar
+elite-browse-binds = Buscar .binds
+elite-preset-select-label = Plantilla / .binds activo:
+elite-preset-builtin = Plantilla integrada (X56DeckComplete 4.2)
+elite-preset-active-tag = [activo]
+elite-preset-name-label = Nombre del preset a exportar:
+elite-opt-strip-conflicts = Limpiar botones X56 en Interfaz 0 con conflicto
+elite-opt-activate-preset = Activar en StartPreset.4.start
+elite-opt-create-backup = Crear copia .bak antes de sobrescribir
+elite-btn-audit = Auditar
+elite-btn-import-link = Vincular / Importar a TOML
+elite-btn-export-binds = Exportar .binds...
+elite-btn-inject-proton = Inyectar en Proton
+elite-errors-log-warning = BindingLoadingErrors.log detectado: { $log }
+elite-audit-summary = Cobertura: { $matched }/{ $total } · ED explícitas: { $explicit } · Hold nativo: { $holds }
+elite-audit-conflicts = Conflictos Interfaz 0: { $count }
+elite-audit-missing = Teclas faltantes en .binds: { $count }
+elite-audit-mismatches = Desajustes de acción: { $count }
+elite-audit-clean = Auditoría limpia — sin conflictos de Interfaz 0 ni teclas faltantes
+elite-status-audit-ok = Auditoría completada: { $matched }/{ $total } celdas emparejadas
+elite-status-audit-issues = Auditoría con incidencias ({ $conflicts } conflictos, { $missing } faltantes, { $mismatches } desajustes)
+elite-status-import-ok = Vinculadas { $linked } celdas y sincronizadas { $synced } teclas desde .binds
+elite-status-export-ok = Exportado .binds ({ $updated } acciones actualizadas) en { $path }
+elite-status-inject-ok = Inyectado '{ $preset }' ({ $updated } acciones, { $stripped } conflictos limpiados) en { $path }
+elite-status-err = Error de integración Elite: { $err }
+elite-filter-binds = Asignaciones Elite Dangerous (*.binds)
+elite-dialog-pick-title = Seleccionar archivo .binds de Elite Dangerous
+elite-dialog-save-title = Exportar archivo .binds de Elite Dangerous
+
+# Vista Multi-Simulador y Acciones de Celda Dinámicas
+prog-editor-game-actions = { $code }:
+prog-editor-game-badge = { $code }: { $actions }
+
+sim-master-title = Simuladores
+sim-group-detected = Detectados en el sistema
+sim-group-catalog = Todos / Manual
+sim-status-detected = Detectado
+sim-status-manual = Manual
+sim-status-coming-soon = Próximamente
+sim-badge-profile-target = Objetivo del perfil actual
+sim-btn-set-profile-target = Vincular al perfil actual
+sim-coming-soon-title = Adaptador en hoja de ruta
+sim-coming-soon-desc = Este simulador está planificado en la hoja de ruta. Formato nativo: { $format } ({ $platform }).
+sim-coming-soon-subtarget = Soportará selección por avión / módulo.
+sim-config-dir-label = Carpeta de config:
+sim-file-select-label = Plantilla / archivo activo:
+sim-builtin-template = Plantilla integrada
+sim-subtarget-label = Avión / Módulo:
+sim-btn-browse-file = Buscar...
+sim-btn-export-file = Exportar archivo...
+sim-btn-inject-game = Inyectar en juego
+sim-status-target-updated = Simulador objetivo del perfil cambiado a { $name }
+sim-status-not-implemented = El adaptador de { $name } estará disponible próximamente
+sim-opt-activate-sc = Actualizar también Profiles/default/actionmaps.xml activo
+sim-not-detected = No detectada (usando plantilla integrada)
+sim-dialog-pick-title = Seleccionar archivo de controles del simulador
+sim-dialog-save-title = Exportar archivo de controles del simulador
+sim-status-import-ok = Vinculadas { $linked } celdas y sincronizadas { $synced } teclas desde { $game }
+sim-status-export-ok = Exportado { $game } ({ $updated } acciones actualizadas) en { $path }
+sim-status-inject-ok = Inyectado '{ $preset }' en { $game } ({ $updated } acciones, { $stripped } conflictos limpiados) en { $path }
+sim-status-err = Error en { $game }: { $err }
+sim-audit-summary = Cobertura: { $matched }/{ $total } · { $code } explícitas: { $explicit } · Hold nativo: { $holds }
+sim-audit-missing = Teclas faltantes en { $game }: { $count }
+sim-opt-activate-il2 = Actualizar también current.actions activo
+sim-opt-activate-xplane = Actualizar también X-Plane Keys.prf activo

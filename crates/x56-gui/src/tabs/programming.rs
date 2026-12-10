@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, Key, RichText, Stroke, Ui, Vec2};
 use x56_core::{
-    catalog_for_device, ButtonDescriptor, ButtonMonitor, CommandCell, DeviceKind,
+    catalog_for_device, ButtonDescriptor, ButtonMonitor, CommandCell, DeviceKind, GameId,
     LiveButtonsSnapshot, MacroStep, ModeSlot, ProgrammingProfile, TestTriggerStatus,
     TriggeredCommandEvent,
 };
@@ -62,6 +62,8 @@ pub struct ProgrammingTab {
     pub editing_button_id: Option<String>,
     pub pending_keys: Vec<String>,
     pub pending_name: String,
+    pub pending_ed_actions: String,
+    pub active_game: GameId,
     pub hovered_button_id: Option<String>,
     pub show_test_window: bool,
     pub test_log: Vec<TriggeredCommandEvent>,
@@ -208,6 +210,8 @@ impl ProgrammingTab {
             editing_button_id: None,
             pending_keys: Vec::new(),
             pending_name: String::new(),
+            pending_ed_actions: String::new(),
+            active_game: GameId::EliteDangerous,
             hovered_button_id: None,
             show_test_window: false,
             test_log: Vec::new(),
@@ -240,6 +244,7 @@ impl ProgrammingTab {
         self.editing_button_id = None;
         self.pending_keys.clear();
         self.pending_name.clear();
+        self.pending_ed_actions.clear();
         self.status_message = None;
     }
 
@@ -1007,13 +1012,17 @@ impl ProgrammingTab {
                             if cell.is_assigned() {
                                 self.pending_name = cell.name.clone();
                                 self.pending_keys = cell.keys.clone();
+                                self.pending_ed_actions =
+                                    cell.actions_for_game(self.active_game.slug()).join(", ");
                             } else {
                                 self.pending_name.clear();
                                 self.pending_keys.clear();
+                                self.pending_ed_actions.clear();
                             }
                         } else {
                             self.pending_name.clear();
                             self.pending_keys.clear();
+                            self.pending_ed_actions.clear();
                         }
                     }
                 }
@@ -2552,11 +2561,20 @@ impl ProgrammingTab {
                         } else {
                             self.macro_name_draft.trim().to_string()
                         };
+                        let existing_cell = self.profile.get_cell(self.selected_mode, &button_id);
+                        let existing_ed_actions = existing_cell
+                            .map(|c| c.ed_actions.clone())
+                            .unwrap_or_default();
+                        let existing_game_actions = existing_cell
+                            .map(|c| c.game_actions.clone())
+                            .unwrap_or_default();
                         let cell = CommandCell {
                             button_id,
                             name,
                             keys: Vec::new(),
                             steps: self.recorded_steps.clone(),
+                            ed_actions: existing_ed_actions,
+                            game_actions: existing_game_actions,
                         };
                         self.profile.set_cell(self.selected_mode, cell);
                         monitor.set_profile(self.profile.clone());
@@ -2862,6 +2880,21 @@ impl ProgrammingTab {
                                     .size(FONT_META),
                             );
                         }
+                        let game_acts = c.actions_for_game(self.active_game.slug());
+                        if !game_acts.is_empty() {
+                            let joined = game_acts.join(", ");
+                            let code = self.active_game.short_code();
+                            ui.label(
+                                RichText::new(x56_core::t!(
+                                    "prog-editor-game-badge",
+                                    "code" => code,
+                                    "actions" => &joined
+                                ))
+                                .color(theme::accent(ui).solid)
+                                .size(FONT_SMALL)
+                                .monospace(),
+                            );
+                        }
                     } else {
                         ui.label(
                             RichText::new(unassigned_label())
@@ -2903,15 +2936,19 @@ impl ProgrammingTab {
                                     self.editing_button_id = Some(btn.id.clone());
                                     self.pending_name = c.name.clone();
                                     self.pending_keys = c.keys.clone();
+                                    self.pending_ed_actions =
+                                        c.actions_for_game(self.active_game.slug()).join(", ");
                                 } else {
                                     self.editing_button_id = Some(btn.id.clone());
                                     self.pending_name.clear();
                                     self.pending_keys.clear();
+                                    self.pending_ed_actions.clear();
                                 }
                             } else {
                                 self.editing_button_id = Some(btn.id.clone());
                                 self.pending_name.clear();
                                 self.pending_keys.clear();
+                                self.pending_ed_actions.clear();
                             }
                         }
 
@@ -3034,19 +3071,48 @@ impl ProgrammingTab {
                         .hint_text(x56_core::t!("prog-editor-action-hint")),
                 );
 
+                let game_code = self.active_game.short_code();
+                ui.label(
+                    RichText::new(x56_core::t!("prog-editor-game-actions", "code" => game_code))
+                        .color(COLOR_TEXT_MUTED)
+                        .size(FONT_META),
+                );
+                let ed_w = (card_w - 100.0).clamp(110.0, 200.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.pending_ed_actions)
+                        .desired_width(ed_w)
+                        .hint_text(x56_core::t!("prog-editor-ed-actions-hint")),
+                );
+
                 if theme::primary_button(ui, &x56_core::t!("prog-editor-confirm")).clicked() {
                     let name_final = if self.pending_name.trim().is_empty() {
                         btn_label.clone()
                     } else {
                         self.pending_name.trim().to_string()
                     };
+                    let parsed_actions: Vec<String> = self
+                        .pending_ed_actions
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect();
 
-                    let cell = CommandCell {
+                    let existing_game_actions = self
+                        .profile
+                        .get_cell(self.selected_mode, &btn.id)
+                        .map(|c| c.game_actions.clone())
+                        .unwrap_or_default();
+
+                    let mut cell = CommandCell {
                         button_id: btn.id.clone(),
                         name: name_final,
                         keys: self.pending_keys.clone(),
                         steps: Vec::new(),
+                        ed_actions: Vec::new(),
+                        game_actions: existing_game_actions,
                     };
+                    cell.set_actions_for_game(self.active_game.slug(), parsed_actions);
 
                     self.profile.set_cell(self.selected_mode, cell);
                     monitor.set_profile(self.profile.clone());
@@ -3058,12 +3124,14 @@ impl ProgrammingTab {
                     self.editing_button_id = None;
                     self.pending_keys.clear();
                     self.pending_name.clear();
+                    self.pending_ed_actions.clear();
                 }
 
                 if theme::ghost_button(ui, &x56_core::t!("prog-editor-cancel")).clicked() {
                     self.editing_button_id = None;
                     self.pending_keys.clear();
                     self.pending_name.clear();
+                    self.pending_ed_actions.clear();
                 }
             });
         });
@@ -4092,6 +4160,8 @@ mod tests {
                     keys: vec!["A".to_string()],
                     delay_ms: 0,
                 }],
+                ed_actions: Vec::new(),
+                game_actions: std::collections::BTreeMap::new(),
             },
         );
         assert!(tab.matches_category("stick_trigger"));

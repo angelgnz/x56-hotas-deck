@@ -1,0 +1,56 @@
+// X56 HOTAS Deck preset for IL-2 Sturmovik: Great Battles (current.actions)
+// Interface 0 keeps physical flight axes and primary HOTAS triggers/boost;
+// uinput keyboard layer drives cockpit, engine, flaps, gear, and camera commands.
+
+// Primary Weapons (Interface 0 native triggers/buttons)
+fire_guns, joy0_b0, 0| // Fire guns
+fire_cannons, joy0_b1, 0| // Fire cannons
+boost, joy1_b0, 0| // Boost
+
+// Ordnance & Countermeasures
+bomb_drop, key_space, 0| // Drop bombs
+rocket_fire, key_r, 0| // Fire rockets
+flares_launch, key_f10, 0| // Launch flares
+
+// Flight Controls & Landing
+&gear_down, key_g, 0| // Landing gear
+flaps_up, key_lshift+key_f, 0| // Flaps up
+&flaps_down, key_f, 0| // Flaps down
+airbrake_toggle, key_b, 0| // Airbrakes
+wheel_brakes, key_slash, 0| // Wheel brakes
+tailwheel_lock, key_lshift+key_g, 0| // Tailwheel lock
+
+// Trims
+trim_pitch_up, key_up, 0| // Elevator trim up
+trim_pitch_down, key_down, 0| // Elevator trim down
+trim_aileron_left, key_left, 0| // Aileron trim left
+trim_aileron_right, key_right, 0| // Aileron trim right
+trim_rudder_left, key_lctrl+key_left, 0| // Rudder trim left
+trim_rudder_right, key_lctrl+key_right, 0| // Rudder trim right
+
+// Engine & Systems
+engine_start, key_e, 0| // Engine start/stop
+supercharger_mode, key_lshift+key_s, 0| // Supercharger stage
+feather_propeller, key_lctrl+key_f, 0| // Feather propeller
+mixture_up, key_lshift+key_equals, 0| // Mixture rich
+mixture_down, key_lshift+key_minus, 0| // Mixture lean
+prop_pitch_up, key_rshift+key_equals, 0| // Prop RPM up
+prop_pitch_down, key_rshift+key_minus, 0| // Prop RPM down
+radiator_open, key_rcontrol+key_equals, 0| // Radiator open
+radiator_close, key_rcontrol+key_minus, 0| // Radiator close
+
+// Cockpit & Lighting
+canopy_open_close, key_lmenu+key_c, 0| // Canopy open/close
+cockpit_lights, key_l, 0| // Cockpit lights
+nav_lights, key_lcontrol+key_l, 0| // Navigation lights
+landing_lights, key_rcontrol+key_l, 0| // Landing lights
+
+// Views, Map & Session
+view_cockpit, key_f1, 0| // Cockpit view
+view_external, key_f2, 0| // External view
+view_head_up, joy0_pov0_0, 0| // Head snap up
+map_toggle, key_m, 0| // In-flight map
+autopilot_toggle, key_a, 0| // Autopilot
+chat_toggle, key_return, 0| // Chat
+pause_game, key_p, 0| // Pause
+eject, key_lctrl+key_e, 0| // Bail out

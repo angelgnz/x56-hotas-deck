@@ -10,8 +10,8 @@ use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Sense, Stroke, U
 use x56_core::i18n::{self, Language};
 use x56_core::t;
 use x56_core::{
-    ButtonMonitor, CheckStatus, DeviceKind, DeviceProfile, FullProfile, ModeSlot, ProfileManager,
-    SessionConfig, TargetDevice, X56Device,
+    ButtonMonitor, CheckStatus, DeviceKind, DeviceProfile, FullProfile, GameId, ModeSlot,
+    ProfileManager, SessionConfig, TargetDevice, X56Device,
 };
 
 use crate::curve_math::LiveInputPoller;
@@ -22,6 +22,7 @@ use crate::tabs::doctor::DoctorTab;
 use crate::tabs::hardware_test::HardwareTestTab;
 use crate::tabs::programming::ProgrammingTab;
 use crate::tabs::rgb::RgbTab;
+use crate::tabs::simulators::{SimulatorsAction, SimulatorsTab};
 use crate::theme::{
     self, PhysicalSpring, COLOR_BORDER_HAIRLINE, COLOR_NEGATIVE, COLOR_POSITIVE, COLOR_SURFACE,
     COLOR_SURFACE_CONTAINER, COLOR_SURFACE_HIGH, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
@@ -43,6 +44,8 @@ pub enum ActiveSubsystem {
     Profiles,
     /// 5. Prueba de Hardware (Mapas de entradas, gimbals, aceleradores y rotatorios en vivo).
     HardwareTest,
+    /// 6. Simuladores (Detección, auditoría, importación y exportación multi-simulador).
+    Simulators,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +61,7 @@ pub struct X56App {
     pub rgb_tab: RgbTab,
     pub calibrate_tab: CalibrateTab,
     pub doctor_tab: DoctorTab,
+    pub simulators_tab: SimulatorsTab,
     pub hardware_test_tab: HardwareTestTab,
     pub poller: LiveInputPoller,
     pub button_monitor: ButtonMonitor,
@@ -69,6 +73,7 @@ pub struct X56App {
 
     // Gestión de perfiles y estado de sesión
     pub active_profile_name: String,
+    pub active_target_game: Option<String>,
     pub profile_path_buf: String,
     pub show_live_test_modal: bool,
     pub top_banner_message: Option<(String, bool)>,
@@ -105,6 +110,7 @@ impl Default for X56App {
             rgb_tab: RgbTab::default(),
             calibrate_tab: CalibrateTab::default(),
             doctor_tab: DoctorTab::default(),
+            simulators_tab: SimulatorsTab::new(),
             hardware_test_tab: HardwareTestTab::default(),
             poller: LiveInputPoller::new(),
             button_monitor: ButtonMonitor::new(),
@@ -112,6 +118,7 @@ impl Default for X56App {
             throttle_node: None,
             last_hw_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
             active_profile_name: "Default".into(),
+            active_target_game: None,
             profile_path_buf: initial_path.display().to_string(),
             show_live_test_modal: false,
             top_banner_message: None,
@@ -258,6 +265,24 @@ impl X56App {
         }
     }
 
+    /// Construye un [`FullProfile`] en memoria con el estado actual de la GUI (sin requerir USB).
+    pub fn build_current_full_profile(&self) -> FullProfile {
+        let mut prof = FullProfile::new(&self.active_profile_name);
+        prof.target_game = self.active_target_game.clone();
+        prof.stick = Some(DeviceProfile {
+            rgb: Some(self.rgb_tab.fallback_stick_hex.clone()),
+            spring: Some(self.curves_tab.installed_spring.as_str().to_string()),
+            axes: Vec::new(),
+        });
+        prof.throttle = Some(DeviceProfile {
+            rgb: Some(self.rgb_tab.fallback_throttle_hex.clone()),
+            spring: None,
+            axes: Vec::new(),
+        });
+        prof.programming = Some(self.programming_tab.current_programming_profile());
+        prof
+    }
+
     /// Guarda el perfil completo actual en `self.profile_path_buf`, incluyendo `DeviceProfile.spring`
     /// y la iluminación RGB configurada por cada modo (`M1`, `M2`, `S1`) y dispositivo.
     pub fn save_current_profile(&mut self) {
@@ -285,6 +310,7 @@ impl X56App {
                     axes: Vec::new(),
                 });
                 stick_prof.spring = Some(spring_str);
+                prof.target_game = self.active_target_game.clone();
 
                 prof.programming = Some(self.programming_tab.current_programming_profile());
                 match prof.save_to_file(&path) {
@@ -324,6 +350,12 @@ impl X56App {
         match FullProfile::load_from_file(&path) {
             Ok(prof) => {
                 self.active_profile_name = prof.name.clone();
+                self.active_target_game = prof.target_game.clone();
+                self.simulators_tab
+                    .sync_from_target_game(prof.target_game.as_deref());
+                if let Some(game) = prof.target_game.as_deref().and_then(GameId::from_slug) {
+                    self.programming_tab.active_game = game;
+                }
                 self.sync_tray_state();
 
                 if let Some(ref stick_prof) = prof.stick {
@@ -611,6 +643,11 @@ impl X56App {
                     t!("nav-rgb"),
                 ),
                 (ActiveSubsystem::HardwareTest, icons::GAUGE, t!("nav-test")),
+                (
+                    ActiveSubsystem::Simulators,
+                    icons::ROCKET,
+                    t!("nav-simulators"),
+                ),
                 (ActiveSubsystem::Profiles, icons::BOXES, t!("nav-doctor")),
             ];
 
@@ -664,6 +701,8 @@ impl X56App {
                     self.active_subsystem = sub;
                     if sub == ActiveSubsystem::Profiles {
                         self.doctor_tab.refresh();
+                    } else if sub == ActiveSubsystem::Simulators {
+                        self.simulators_tab.refresh_all_detections();
                     }
                 }
 
@@ -729,6 +768,11 @@ impl X56App {
                 t!("nav-rgb"),
             ),
             (ActiveSubsystem::HardwareTest, icons::GAUGE, t!("nav-test")),
+            (
+                ActiveSubsystem::Simulators,
+                icons::ROCKET,
+                t!("nav-simulators"),
+            ),
             (ActiveSubsystem::Profiles, icons::BOXES, t!("nav-doctor")),
         ];
 
@@ -797,6 +841,8 @@ impl X56App {
                 self.active_subsystem = sub;
                 if sub == ActiveSubsystem::Profiles {
                     self.doctor_tab.refresh();
+                } else if sub == ActiveSubsystem::Simulators {
+                    self.simulators_tab.refresh_all_detections();
                 }
             }
 
@@ -1182,6 +1228,7 @@ impl X56App {
     fn render_rgb_calibrate_subsystem(&mut self, ui: &mut Ui) {
         let mut save_requested = false;
         egui::ScrollArea::vertical()
+            .id_salt("rgb_calibrate_subsystem_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 theme::card_frame().show(ui, |ui| {
@@ -1205,6 +1252,7 @@ impl X56App {
     /// Subsystem 4: TOML Profiles & System Diagnostics.
     fn render_profiles_subsystem(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical()
+            .id_salt("profiles_subsystem_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 theme::card_frame().show(ui, |ui| {
@@ -1601,6 +1649,34 @@ impl eframe::App for X56App {
                         &self.button_monitor,
                         &self.programming_tab.profile,
                     );
+                }
+                ActiveSubsystem::Simulators => {
+                    let current_profile = self.build_current_full_profile();
+                    let action = self.simulators_tab.ui(ui, &current_profile);
+                    match action {
+                        SimulatorsAction::None => {}
+                        SimulatorsAction::ProfileUpdated { profile, message } => {
+                            if let Some(slug) = profile.target_game.clone() {
+                                if let Some(game) = GameId::from_slug(&slug) {
+                                    self.programming_tab.active_game = game;
+                                }
+                                self.active_target_game = Some(slug);
+                            }
+                            if let Some(prog) = profile.programming {
+                                self.programming_tab
+                                    .load_programming_profile(prog, &self.button_monitor);
+                            }
+                            self.top_banner_message = Some((message, false));
+                        }
+                        SimulatorsAction::TargetGameChanged { game, message } => {
+                            self.active_target_game = Some(game.slug().to_string());
+                            self.programming_tab.active_game = game;
+                            self.top_banner_message = Some((message, false));
+                        }
+                        SimulatorsAction::BannerMessage { message, is_error } => {
+                            self.top_banner_message = Some((message, is_error));
+                        }
+                    }
                 }
                 ActiveSubsystem::Profiles => self.render_profiles_subsystem(ui),
             });

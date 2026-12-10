@@ -348,9 +348,63 @@ pub struct CommandCell {
     /// Secuencia ordenada de pasos de macro con pausas entre sí.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<MacroStep>,
+    /// Acciones XML de Elite Dangerous vinculadas a esta celda (legado; usar `game_actions`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ed_actions: Vec<String>,
+    /// Acciones nativas vinculadas por simulador (clave = slug del simulador, ej. `"elite_dangerous"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_actions: BTreeMap<String, Vec<String>>,
 }
 
 impl CommandCell {
+    /// Devuelve las acciones vinculadas para un simulador, combinando `game_actions` y
+    /// (cuando `game_slug == "elite_dangerous"`) el campo legado `ed_actions`, sin duplicados.
+    pub fn actions_for_game(&self, game_slug: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(list) = self.game_actions.get(game_slug) {
+            for act in list {
+                let trimmed = act.trim();
+                if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                    out.push(trimmed.to_string());
+                }
+            }
+        }
+        if game_slug == "elite_dangerous" {
+            for act in &self.ed_actions {
+                let trimmed = act.trim();
+                if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                    out.push(trimmed.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// Establece las acciones vinculadas para un simulador (limpia duplicados y vacíos).
+    /// Para `"elite_dangerous"`, limpia además el campo legado `ed_actions` para evitar
+    /// serialización duplicada.
+    pub fn set_actions_for_game(&mut self, game_slug: &str, actions: Vec<String>) {
+        let mut cleaned = Vec::new();
+        for act in actions {
+            let trimmed = act.trim();
+            if !trimmed.is_empty() && !cleaned.iter().any(|existing| existing == trimmed) {
+                cleaned.push(trimmed.to_string());
+            }
+        }
+        if cleaned.is_empty() {
+            self.game_actions.remove(game_slug);
+        } else {
+            self.game_actions.insert(game_slug.to_string(), cleaned);
+        }
+        if game_slug == "elite_dangerous" {
+            self.ed_actions.clear();
+        }
+    }
+
+    /// Indica si esta celda tiene acciones vinculadas para el simulador especificado.
+    pub fn has_game_actions(&self, game_slug: &str) -> bool {
+        !self.actions_for_game(game_slug).is_empty()
+    }
     /// Una celda está asignada cuando define al menos una tecla o paso de secuencia.
     pub fn is_assigned(&self) -> bool {
         !self.keys.is_empty() || self.steps.iter().any(|s| !s.keys.is_empty())
@@ -1777,6 +1831,8 @@ mod tests {
             name: "Disparar".into(),
             keys: vec!["Ctrl".into(), "F".into()],
             steps: Vec::new(),
+            ed_actions: Vec::new(),
+            game_actions: BTreeMap::new(),
         };
         assert!(cell.is_assigned());
         assert_eq!(cell.keys_display(), "Ctrl + F");
@@ -1810,6 +1866,8 @@ mod tests {
                 name: "Tren".into(),
                 keys: vec!["G".into()],
                 steps: Vec::new(),
+                ed_actions: Vec::new(),
+                game_actions: BTreeMap::new(),
             },
         );
         let s = toml::to_string(&p).unwrap();
@@ -1922,6 +1980,8 @@ rgb = "#0088ff"
                 name: "x".into(),
                 keys: vec!["A".into()],
                 steps: Vec::new(),
+                ed_actions: Vec::new(),
+                game_actions: BTreeMap::new(),
             },
         );
         m.set_profile(p.clone());
@@ -1962,6 +2022,8 @@ rgb = "#0088ff"
             name: "Secuencia".into(),
             keys: Vec::new(),
             steps: vec![step1.clone(), empty_step, step2.clone()],
+            ed_actions: Vec::new(),
+            game_actions: BTreeMap::new(),
         };
         assert!(seq_cell.is_assigned());
         assert!(seq_cell.is_sequence());
@@ -1976,6 +2038,8 @@ rgb = "#0088ff"
             name: "Disparo".into(),
             keys: vec!["Ctrl".into(), "F".into()],
             steps: Vec::new(),
+            ed_actions: Vec::new(),
+            game_actions: BTreeMap::new(),
         };
         assert!(chord_cell.is_assigned());
         assert!(!chord_cell.is_sequence());
@@ -2032,6 +2096,8 @@ keys = ["Space"]
             name: "Vacío".into(),
             keys: Vec::new(),
             steps: vec![MacroStep::default()],
+            ed_actions: Vec::new(),
+            game_actions: BTreeMap::new(),
         };
         assert_eq!(
             m.test_cell(&empty_steps_cell),
@@ -2043,6 +2109,8 @@ keys = ["Space"]
             name: "Disparar".into(),
             keys: vec!["Space".into()],
             steps: Vec::new(),
+            ed_actions: Vec::new(),
+            game_actions: BTreeMap::new(),
         };
 
         // Comprueba la rama natural según disponibilidad real de /dev/uinput en el host.
@@ -2086,6 +2154,8 @@ keys = ["Space"]
                 name: "Test Trigger".into(),
                 keys: vec!["Space".into()],
                 steps: Vec::new(),
+                ed_actions: Vec::new(),
+                game_actions: BTreeMap::new(),
             })
             .unwrap();
         test_tx
@@ -2097,6 +2167,8 @@ keys = ["Space"]
                     keys: vec!["Ctrl".into(), "G".into()],
                     delay_ms: 0,
                 }],
+                ed_actions: Vec::new(),
+                game_actions: BTreeMap::new(),
             })
             .unwrap();
 

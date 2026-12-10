@@ -123,3 +123,25 @@ El diseño evita cualquier conflicto de doble pulsación entre la **Interfaz 0**
 | `thr_sw_14` | **Macro: Escape High-Wake** (`4-2-0` + Chaff + Sink + 100% + FSD) | Secuencia multi-paso completa |
 
 *(El resto de controles base de Palanca y Switches `SW 1–6`, `K1`, `SC`, `SLD`, `I`, `H` mantienen su posición consistente con `M1`.)*
+
+---
+
+## 4. Sincronización Automática CLI y GUI (`.binds` ↔ `.toml`)
+
+`x56linux` incluye soporte nativo para detectar tu carpeta `Options/Bindings` de Steam/Proton (AppID `359320`), auditar conflictos entre Interfaz 0 y `uinput`, vincular acciones XML (`ed_actions`) e inyectar archivos `.binds` con copia de seguridad `.bak` y activación opcional en `StartPreset.4.start`:
+
+```bash
+# 1. Detectar instalaciones de Elite Dangerous y preset activo
+x56 elite detect
+
+# 2. Auditar un perfil TOML frente a un archivo .binds (o al preset activo)
+x56 elite audit --profile examples/elite_dangerous_profile.toml --binds examples/X56DeckComplete.4.2.binds
+
+# 3. Vincular acciones XML en celdas existentes o importar botones hacia un modo
+x56 elite import --profile examples/elite_dangerous_profile.toml --output mi_perfil_ed.toml --link-only
+
+# 4. Exportar o inyectar en Proton (con respaldo .bak y activación en StartPreset.4.start)
+x56 elite export --profile mi_perfil_ed.toml --preset-name X56DeckCustom --install --activate
+```
+
+En la aplicación gráfica (`x56-deck` / `x56-gui`), el panel **Elite Dangerous (.binds)** está integrado dentro de la pestaña **Perfiles & Exportación** y cada celda en **Botones y Mapeo** permite editar sus acciones vinculadas en el campo opcional `ED:`.

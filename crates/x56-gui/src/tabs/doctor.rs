@@ -99,58 +99,62 @@ impl DoctorTab {
 
         theme::inset_well_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
+            egui::ScrollArea::vertical()
+                .id_salt("doctor_checks_scroll")
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
 
-                for (idx, check) in self.report.checks.iter().enumerate() {
-                    if idx > 0 {
-                        ui.add_space(theme::SPACE_XS);
-                        ui.separator();
-                        ui.add_space(theme::SPACE_XS);
-                    }
-
-                    let (tag_col, tag) = match check.status {
-                        CheckStatus::Ok => (theme::COLOR_POSITIVE, x56_core::t!("doc-pass")),
-                        CheckStatus::Warn => (theme::COLOR_WARNING, x56_core::t!("doc-warn")),
-                        CheckStatus::Fail => (theme::COLOR_NEGATIVE, x56_core::t!("doc-fail")),
-                    };
-
-                    ui.horizontal_wrapped(|ui| {
-                        render_status_badge(ui, &tag, tag_col);
-                        ui.label(
-                            RichText::new(format!("{} · {}", check.category, check.title))
-                                .color(theme::COLOR_TEXT_PRIMARY)
-                                .size(theme::FONT_BODY),
-                        );
-                    });
-
-                    ui.add_space(theme::SPACE_XS);
-                    ui.indent(("doc_msg", &check.category, &check.title), |ui| {
-                        ui.label(
-                            RichText::new(&check.message)
-                                .color(theme::COLOR_TEXT_SECONDARY)
-                                .size(theme::FONT_SMALL),
-                        );
-
-                        if let Some(ref remedy) = check.remedy {
+                    for (idx, check) in self.report.checks.iter().enumerate() {
+                        if idx > 0 {
                             ui.add_space(theme::SPACE_XS);
-                            if check.status == CheckStatus::Ok {
-                                ui.label(
-                                    RichText::new(x56_core::t!("doc-note", "remedy" => remedy))
-                                        .color(theme::COLOR_TEXT_MUTED)
-                                        .size(theme::FONT_META),
-                                );
-                            } else {
-                                ui.label(
-                                    RichText::new(x56_core::t!("doc-remedy", "remedy" => remedy))
+                            ui.separator();
+                            ui.add_space(theme::SPACE_XS);
+                        }
+
+                        let (tag_col, tag) = match check.status {
+                            CheckStatus::Ok => (theme::COLOR_POSITIVE, x56_core::t!("doc-pass")),
+                            CheckStatus::Warn => (theme::COLOR_WARNING, x56_core::t!("doc-warn")),
+                            CheckStatus::Fail => (theme::COLOR_NEGATIVE, x56_core::t!("doc-fail")),
+                        };
+
+                        ui.horizontal_wrapped(|ui| {
+                            render_status_badge(ui, &tag, tag_col);
+                            ui.label(
+                                RichText::new(format!("{} · {}", check.category, check.title))
+                                    .color(theme::COLOR_TEXT_PRIMARY)
+                                    .size(theme::FONT_BODY),
+                            );
+                        });
+
+                        ui.add_space(theme::SPACE_XS);
+                        ui.indent(("doc_msg", &check.category, &check.title), |ui| {
+                            ui.label(
+                                RichText::new(&check.message)
+                                    .color(theme::COLOR_TEXT_SECONDARY)
+                                    .size(theme::FONT_SMALL),
+                            );
+
+                            if let Some(ref remedy) = check.remedy {
+                                ui.add_space(theme::SPACE_XS);
+                                if check.status == CheckStatus::Ok {
+                                    ui.label(
+                                        RichText::new(x56_core::t!("doc-note", "remedy" => remedy))
+                                            .color(theme::COLOR_TEXT_MUTED)
+                                            .size(theme::FONT_META),
+                                    );
+                                } else {
+                                    ui.label(
+                                        RichText::new(
+                                            x56_core::t!("doc-remedy", "remedy" => remedy),
+                                        )
                                         .color(theme::COLOR_WARNING)
                                         .size(theme::FONT_SMALL),
-                                );
+                                    );
+                                }
                             }
-                        }
-                    });
-                }
-            });
+                        });
+                    }
+                });
         });
     }
 }
