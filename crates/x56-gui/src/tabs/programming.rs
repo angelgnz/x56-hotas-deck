@@ -1,13 +1,13 @@
 //! Button mapping and mode programming tab for Saitek / Logitech G X56 HOTAS.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, Key, RichText, Stroke, Ui, Vec2};
 use x56_core::{
-    catalog_for_device, BindingMode, ButtonDescriptor, ButtonMonitor, CommandCell, DeviceKind,
-    GameId, LiveButtonsSnapshot, MacroStep, ModeSlot, NativeBindingError, ProgrammingProfile,
-    TestTriggerStatus, TriggeredCommandEvent,
+    catalog_for_device, ActionCatalog, ActionItem, BindingMode, ButtonDescriptor, ButtonMonitor,
+    CommandCell, DeviceKind, GameId, LiveButtonsSnapshot, MacroStep, ModeSlot, NativeBindingError,
+    ProgrammingProfile, TestTriggerStatus, TriggeredCommandEvent,
 };
 
 use crate::curve_math::LiveInputPoller;
@@ -62,9 +62,15 @@ pub struct ProgrammingTab {
     pub editing_button_id: Option<String>,
     pub pending_keys: Vec<String>,
     pub pending_name: String,
-    pub pending_game_actions: String,
+    pub pending_game_actions: Vec<String>,
+    pub pending_game_actions_text: String,
+    pub pending_game_actions_drafts: BTreeMap<GameId, Vec<String>>,
+    pub pending_custom_action: String,
+    pub action_picker_search: String,
     pub pending_binding_mode: BindingMode,
     pub active_game: GameId,
+    action_catalogs: BTreeMap<GameId, ActionCatalog>,
+    requested_game_change: Option<GameId>,
     profile_mutated: bool,
     pub hovered_button_id: Option<String>,
     pub show_test_window: bool,
@@ -203,6 +209,22 @@ impl Default for ProgrammingTab {
 
 impl ProgrammingTab {
     pub fn new() -> Self {
+        let mut action_catalogs = BTreeMap::new();
+        for game in GameId::ALL {
+            match x56_core::action_catalog_for(game) {
+                Ok(cat) => {
+                    action_catalogs.insert(game, cat);
+                }
+                Err(x56_core::GameError::NotImplemented(_)) => {}
+                Err(err) => {
+                    log::warn!(
+                        "Failed to load action catalog for {}: {err}",
+                        game.display_name()
+                    );
+                }
+            }
+        }
+
         Self {
             selected_device: DeviceKind::Stick,
             selected_mode: ModeSlot::M1,
@@ -212,9 +234,15 @@ impl ProgrammingTab {
             editing_button_id: None,
             pending_keys: Vec::new(),
             pending_name: String::new(),
-            pending_game_actions: String::new(),
+            pending_game_actions: Vec::new(),
+            pending_game_actions_text: String::new(),
+            pending_game_actions_drafts: BTreeMap::new(),
+            pending_custom_action: String::new(),
+            action_picker_search: String::new(),
             pending_binding_mode: BindingMode::Keyboard,
             active_game: GameId::EliteDangerous,
+            action_catalogs,
+            requested_game_change: None,
             profile_mutated: false,
             hovered_button_id: None,
             show_test_window: false,
@@ -255,12 +283,118 @@ impl ProgrammingTab {
         self.pending_keys.clear();
         self.pending_name.clear();
         self.pending_game_actions.clear();
+        self.pending_game_actions_text.clear();
+        self.pending_game_actions_drafts.clear();
+        self.pending_custom_action.clear();
+        self.action_picker_search.clear();
         self.pending_binding_mode = BindingMode::Keyboard;
     }
 
     /// Returns and clears whether the programming profile was mutated since the last check.
     pub fn take_profile_mutated(&mut self) -> bool {
         std::mem::take(&mut self.profile_mutated)
+    }
+
+    /// Returns and clears any simulator change requested from a mapping card selector.
+    pub fn take_requested_game_change(&mut self) -> Option<GameId> {
+        self.requested_game_change.take()
+    }
+
+    /// Updates the active simulator used for displaying and editing per-game actions.
+    ///
+    /// When an inline editor is open, stashes unsaved actions for the outgoing simulator in
+    /// `pending_game_actions_drafts` and loads any draft (or saved profile actions) for `new_game`.
+    pub fn set_active_game(&mut self, new_game: GameId) {
+        let prev_game = self.active_game;
+        if new_game == prev_game {
+            return;
+        }
+        self.active_game = new_game;
+        self.action_picker_search.clear();
+        self.pending_custom_action.clear();
+        if let Some(btn_id) = self.editing_button_id.clone() {
+            self.pending_game_actions_drafts
+                .insert(prev_game, self.pending_game_actions.clone());
+            self.pending_game_actions = self
+                .pending_game_actions_drafts
+                .get(&new_game)
+                .cloned()
+                .unwrap_or_else(|| {
+                    self.profile
+                        .get_cell(self.selected_mode, &btn_id)
+                        .map(|c| c.actions_for_game(new_game.slug()))
+                        .unwrap_or_default()
+                });
+            self.pending_game_actions_text = self.pending_game_actions.join(", ");
+        }
+    }
+
+    /// Opens the inline binding editor (or macro recorder for sequence cells) for `btn_id`.
+    pub(crate) fn open_inline_editor(&mut self, btn_id: &str) {
+        if let Some(cell) = self.profile.get_cell(self.selected_mode, btn_id) {
+            if cell.is_sequence() {
+                self.macro_recorder_open = true;
+                self.is_recording_macro = false;
+                self.macro_target_button_id = Some(btn_id.to_string());
+                self.macro_name_draft = cell.name.clone();
+                self.recorded_steps = cell.steps.clone();
+                self.last_record_instant = None;
+                self.reset_editing_state();
+                return;
+            }
+        }
+        self.editing_button_id = Some(btn_id.to_string());
+        self.pending_binding_mode = self.profile.binding_mode_for(btn_id);
+        self.pending_game_actions_drafts.clear();
+        self.pending_custom_action.clear();
+        self.action_picker_search.clear();
+        if let Some(cell) = self.profile.get_cell(self.selected_mode, btn_id) {
+            if cell.is_configured() {
+                self.pending_name = cell.name.clone();
+                self.pending_keys = cell.keys.clone();
+                self.pending_game_actions = cell.actions_for_game(self.active_game.slug());
+                self.pending_game_actions_text = self.pending_game_actions.join(", ");
+                return;
+            }
+        }
+        self.pending_name.clear();
+        self.pending_keys.clear();
+        self.pending_game_actions.clear();
+        self.pending_game_actions_text.clear();
+    }
+
+    /// Splits comma-separated input and appends any non-empty, non-duplicate actions.
+    #[cfg(test)]
+    pub(crate) fn add_pending_game_action(&mut self, action: &str) -> bool {
+        add_comma_actions_in(
+            &mut self.pending_game_actions,
+            &mut self.pending_game_actions_text,
+            action,
+        )
+    }
+
+    /// Removes the action at `idx` from `pending_game_actions` and keeps the text fallback synced.
+    pub(crate) fn remove_pending_game_action(&mut self, idx: usize) {
+        if idx < self.pending_game_actions.len() {
+            self.pending_game_actions.remove(idx);
+            self.pending_game_actions_text = self.pending_game_actions.join(", ");
+        }
+    }
+
+    /// Toggles a catalog `ActionItem` inside `pending_game_actions` and syncs the text fallback.
+    #[cfg(test)]
+    pub(crate) fn toggle_pending_catalog_action(&mut self, item: &ActionItem, checked: bool) {
+        toggle_catalog_action_in(
+            &mut self.pending_game_actions,
+            &mut self.pending_game_actions_text,
+            item,
+            checked,
+        );
+    }
+
+    /// Parses comma-separated manual text into `pending_game_actions` (deduped, preserving order).
+    pub(crate) fn sync_pending_actions_from_text(&mut self) {
+        self.pending_game_actions = parse_comma_actions(&self.pending_game_actions_text);
     }
 
     /// Clears a button's assignment in `mode`, removing its global binding mode override only
@@ -548,6 +682,7 @@ impl ProgrammingTab {
         if self.editing_button_id.is_none()
             || self.pending_binding_mode == BindingMode::Joystick
             || ui.ctx().egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ui.ctx())
         {
             return;
         }
@@ -579,7 +714,10 @@ impl ProgrammingTab {
 
     /// Captures live keyboard chords while macro sequence recording is active.
     fn handle_live_macro_recording(&mut self, ui: &mut Ui) {
-        if !self.is_recording_macro || ui.ctx().egui_wants_keyboard_input() {
+        if !self.is_recording_macro
+            || ui.ctx().egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ui.ctx())
+        {
             return;
         }
 
@@ -745,10 +883,13 @@ impl ProgrammingTab {
                     }
                 }
 
-                // Test loop modal trigger
-                if theme::secondary_button(ui, &x56_core::t!("prog-test-loop")).clicked() {
-                    self.show_test_window = true;
-                }
+                // Global simulator selector and test loop trigger, anchored to the far right.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.render_simulator_selector(ui, "prog_toolbar_sim_selector");
+                    if theme::secondary_button(ui, &x56_core::t!("prog-test-loop")).clicked() {
+                        self.show_test_window = true;
+                    }
+                });
             });
             ui.add_space(SPACE_XS);
             ui.separator();
@@ -1056,24 +1197,7 @@ impl ProgrammingTab {
                         self.hovered_button_id = Some(pin_id);
                     } else {
                         self.search_query = pin_id.clone();
-                        self.editing_button_id = Some(pin_id.clone());
-                        self.pending_binding_mode = self.profile.binding_mode_for(&pin_id);
-                        if let Some(cell) = self.profile.get_cell(self.selected_mode, &pin_id) {
-                            if cell.is_configured() {
-                                self.pending_name = cell.name.clone();
-                                self.pending_keys = cell.keys.clone();
-                                self.pending_game_actions =
-                                    cell.actions_for_game(self.active_game.slug()).join(", ");
-                            } else {
-                                self.pending_name.clear();
-                                self.pending_keys.clear();
-                                self.pending_game_actions.clear();
-                            }
-                        } else {
-                            self.pending_name.clear();
-                            self.pending_keys.clear();
-                            self.pending_game_actions.clear();
-                        }
+                        self.open_inline_editor(&pin_id);
                     }
                 }
             });
@@ -2899,100 +3023,105 @@ impl ProgrammingTab {
                 ui.spacing_mut().button_padding = Vec2::new(8.0, 3.0);
                 ui.spacing_mut().interact_size.y = 26.0;
 
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(SPACE_XS, SPACE_XS);
+                let active_game_slug = self.active_game.slug();
+                let active_game_code = self.active_game.short_code();
+                egui::Sides::new().shrink_left().wrap().show(
+                    ui,
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(SPACE_XS, SPACE_XS);
 
-                    if is_physically_pressed {
-                        theme::status_dot(ui, COLOR_POSITIVE, 7.0);
-                    }
-
-                    let name_resp = ui.label(
-                        RichText::new(&btn_label)
-                            .color(COLOR_TEXT_PRIMARY)
-                            .size(FONT_SMALL),
-                    );
-                    name_resp.on_hover_text(format!("{} · {}", btn.id, ev_str));
-
-                    ui.add_space(SPACE_XS);
-
-                    if let Some(c) = cell_opt.as_ref().filter(|c| c.is_configured()) {
-                        if is_native {
-                            native_badge(ui, &x56_core::t!("prog-card-native-badge"));
-                        } else if c.is_sequence() {
-                            for step in c.steps.iter().take(3) {
-                                theme::keycap(ui, &step.keys_display());
+                            if is_physically_pressed {
+                                theme::status_dot(ui, COLOR_POSITIVE, 7.0);
                             }
-                            if c.steps.len() > 3 {
-                                let count_str = c.steps.len().to_string();
-                                ui.label(
-                                    RichText::new(x56_core::t!(
-                                        "prog-card-sequence-count",
-                                        "count" => &count_str
-                                    ))
-                                    .color(COLOR_TEXT_MUTED)
-                                    .size(FONT_META)
-                                    .monospace(),
-                                );
-                            }
-                        } else {
-                            for (idx, k) in c.keys.iter().enumerate() {
-                                if idx > 0 {
-                                    ui.label(
-                                        RichText::new("+")
+
+                            let name_resp = ui.label(
+                                RichText::new(&btn_label)
+                                    .color(COLOR_TEXT_PRIMARY)
+                                    .size(FONT_SMALL),
+                            );
+                            name_resp.on_hover_text(format!("{} · {}", btn.id, ev_str));
+
+                            ui.add_space(SPACE_XS);
+
+                            if let Some(c) = cell_opt.as_ref().filter(|c| c.is_configured()) {
+                                if is_native {
+                                    native_badge(ui, &x56_core::t!("prog-card-native-badge"));
+                                } else if c.is_sequence() {
+                                    for step in c.steps.iter().take(3) {
+                                        theme::keycap(ui, &step.keys_display());
+                                    }
+                                    if c.steps.len() > 3 {
+                                        let count_str = c.steps.len().to_string();
+                                        ui.label(
+                                            RichText::new(x56_core::t!(
+                                                "prog-card-sequence-count",
+                                                "count" => &count_str
+                                            ))
                                             .color(COLOR_TEXT_MUTED)
                                             .size(FONT_META)
                                             .monospace(),
+                                        );
+                                    }
+                                } else {
+                                    for (idx, k) in c.keys.iter().enumerate() {
+                                        if idx > 0 {
+                                            ui.label(
+                                                RichText::new("+")
+                                                    .color(COLOR_TEXT_MUTED)
+                                                    .size(FONT_META)
+                                                    .monospace(),
+                                            );
+                                        }
+                                        theme::keycap(ui, k);
+                                    }
+                                }
+
+                                if !c.name.trim().is_empty() {
+                                    ui.label(
+                                        RichText::new(&c.name)
+                                            .color(COLOR_TEXT_SECONDARY)
+                                            .size(FONT_META),
                                     );
                                 }
-                                theme::keycap(ui, k);
+                                let game_acts = c.actions_for_game(active_game_slug);
+                                if !game_acts.is_empty() {
+                                    let joined = game_acts.join(", ");
+                                    ui.label(
+                                        RichText::new(x56_core::t!(
+                                            "prog-editor-game-badge",
+                                            "code" => active_game_code,
+                                            "actions" => &joined
+                                        ))
+                                        .color(theme::accent(ui).solid)
+                                        .size(FONT_SMALL)
+                                        .monospace(),
+                                    );
+                                }
+
+                                // A native button may keep keyboard keys as a fallback; show them
+                                // as inactive output rather than the primary binding.
+                                if is_native && c.is_assigned() {
+                                    let fallback = c.keys_display();
+                                    ui.label(
+                                        RichText::new(x56_core::t!(
+                                            "prog-card-native-fallback",
+                                            "keys" => &fallback
+                                        ))
+                                        .color(COLOR_TEXT_MUTED)
+                                        .size(FONT_META),
+                                    );
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new(unassigned_label())
+                                        .color(COLOR_TEXT_MUTED)
+                                        .size(FONT_META),
+                                );
                             }
-                        }
-
-                        if !c.name.trim().is_empty() {
-                            ui.label(
-                                RichText::new(&c.name)
-                                    .color(COLOR_TEXT_SECONDARY)
-                                    .size(FONT_META),
-                            );
-                        }
-                        let game_acts = c.actions_for_game(self.active_game.slug());
-                        if !game_acts.is_empty() {
-                            let joined = game_acts.join(", ");
-                            let code = self.active_game.short_code();
-                            ui.label(
-                                RichText::new(x56_core::t!(
-                                    "prog-editor-game-badge",
-                                    "code" => code,
-                                    "actions" => &joined
-                                ))
-                                .color(theme::accent(ui).solid)
-                                .size(FONT_SMALL)
-                                .monospace(),
-                            );
-                        }
-
-                        // A native button may keep keyboard keys as a fallback; show them
-                        // as inactive output rather than the primary binding.
-                        if is_native && c.is_assigned() {
-                            let fallback = c.keys_display();
-                            ui.label(
-                                RichText::new(x56_core::t!(
-                                    "prog-card-native-fallback",
-                                    "keys" => &fallback
-                                ))
-                                .color(COLOR_TEXT_MUTED)
-                                .size(FONT_META),
-                            );
-                        }
-                    } else {
-                        ui.label(
-                            RichText::new(unassigned_label())
-                                .color(COLOR_TEXT_MUTED)
-                                .size(FONT_META),
-                        );
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        });
+                    },
+                    |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(SPACE_XS, SPACE_XS);
 
                         if cell_opt.as_ref().is_some_and(|c| c.is_configured())
@@ -3012,38 +3141,7 @@ impl ProgrammingTab {
                             .on_hover_text(x56_core::t!("prog-card-edit-tooltip"))
                             .clicked()
                         {
-                            if let Some(ref c) = cell_opt {
-                                if c.is_sequence() {
-                                    self.macro_recorder_open = true;
-                                    self.is_recording_macro = false;
-                                    self.macro_target_button_id = Some(btn.id.clone());
-                                    self.macro_name_draft = c.name.clone();
-                                    self.recorded_steps = c.steps.clone();
-                                    self.last_record_instant = None;
-                                    self.reset_editing_state();
-                                } else if c.is_configured() {
-                                    self.editing_button_id = Some(btn.id.clone());
-                                    self.pending_binding_mode =
-                                        self.profile.binding_mode_for(&btn.id);
-                                    self.pending_name = c.name.clone();
-                                    self.pending_keys = c.keys.clone();
-                                    self.pending_game_actions =
-                                        c.actions_for_game(self.active_game.slug()).join(", ");
-                                } else {
-                                    self.editing_button_id = Some(btn.id.clone());
-                                    self.pending_binding_mode =
-                                        self.profile.binding_mode_for(&btn.id);
-                                    self.pending_name.clear();
-                                    self.pending_keys.clear();
-                                    self.pending_game_actions.clear();
-                                }
-                            } else {
-                                self.editing_button_id = Some(btn.id.clone());
-                                self.pending_binding_mode = self.profile.binding_mode_for(&btn.id);
-                                self.pending_name.clear();
-                                self.pending_keys.clear();
-                                self.pending_game_actions.clear();
-                            }
+                            self.open_inline_editor(&btn.id);
                         }
 
                         if cell_opt.as_ref().is_some_and(|c| c.is_configured())
@@ -3092,12 +3190,50 @@ impl ProgrammingTab {
                                 }
                             }
                         }
-                    });
-                });
+                    },
+                );
             });
 
         if frame_resp.response.hovered() {
             self.hovered_button_id = Some(btn.id.clone());
+        }
+    }
+
+    /// Compact simulator selector shared between mapping rows and the open inline editor header.
+    fn render_simulator_selector(
+        &mut self,
+        ui: &mut Ui,
+        id_salt: impl std::hash::Hash + std::fmt::Debug,
+    ) {
+        let mut selected_game = self.active_game;
+        let sim_combo_resp = egui::ComboBox::from_id_salt(id_salt)
+            .width(66.0)
+            .selected_text(self.active_game.short_code())
+            .show_ui(ui, |ui| {
+                for g in GameId::ALL {
+                    let has_catalog = self.action_catalogs.contains_key(&g);
+                    let label = if has_catalog {
+                        format!("{} · {}", g.short_code(), g.display_name())
+                    } else {
+                        format!(
+                            "{} · {} ({})",
+                            g.short_code(),
+                            g.display_name(),
+                            x56_core::t!("prog-sim-manual-tag")
+                        )
+                    };
+                    let item_resp = ui.selectable_value(&mut selected_game, g, label);
+                    if !has_catalog {
+                        item_resp.on_hover_text(x56_core::t!("prog-actions-catalog-pending"));
+                    }
+                }
+            });
+        sim_combo_resp
+            .response
+            .on_hover_text(x56_core::t!("prog-sim-selector-tooltip"));
+        if selected_game != self.active_game {
+            self.set_active_game(selected_game);
+            self.requested_game_change = Some(selected_game);
         }
     }
 
@@ -3182,7 +3318,14 @@ impl ProgrammingTab {
                         .color(COLOR_TEXT_SECONDARY)
                         .size(FONT_SMALL),
                 );
-                if self.pending_game_actions.trim().is_empty() {
+                if self.active_game != GameId::EliteDangerous {
+                    ui.label(
+                        RichText::new(x56_core::t!("prog-native-requires-ed"))
+                            .color(COLOR_WARNING)
+                            .size(FONT_SMALL),
+                    );
+                }
+                if sanitize_actions(&self.pending_game_actions).is_empty() {
                     ui.label(
                         RichText::new(x56_core::t!("prog-editor-native-needs-actions"))
                             .color(COLOR_WARNING)
@@ -3229,173 +3372,140 @@ impl ProgrammingTab {
                         .desired_width(edit_w)
                         .hint_text(x56_core::t!("prog-editor-action-hint")),
                 );
+            });
 
+            ui.add_space(SPACE_XS);
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(SPACE_XS, SPACE_XS);
                 let game_code = self.active_game.short_code();
                 ui.label(
                     RichText::new(x56_core::t!("prog-editor-game-actions", "code" => game_code))
                         .color(COLOR_TEXT_MUTED)
                         .size(FONT_META),
                 );
-                let ed_w = (card_w - 100.0).clamp(110.0, 200.0);
-                let actions_hint = if self.active_game == GameId::EliteDangerous {
-                    x56_core::t!("prog-editor-ed-actions-hint")
-                } else {
-                    x56_core::t!("prog-editor-game-actions-hint", "code" => game_code)
-                };
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.pending_game_actions)
-                        .desired_width(ed_w)
-                        .hint_text(actions_hint),
-                );
 
-                // A native binding requires game actions; a keyboard binding requires at least one key.
-                let missing_native_actions = self.pending_binding_mode == BindingMode::Joystick
-                    && self.pending_game_actions.trim().is_empty();
+                let active_game = self.active_game;
+                if self.action_catalogs.contains_key(&active_game) {
+                    let mut remove_idx: Option<usize> = None;
+                    for (idx, action) in self.pending_game_actions.iter().enumerate() {
+                        ui.push_id(("prog_action_chip", idx, action.as_str()), |ui| {
+                            let act = theme::accent(ui);
+                            egui::Frame::new()
+                                .fill(act.soft)
+                                .stroke(Stroke::new(1.0, act.border))
+                                .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+                                .inner_margin(egui::Margin::symmetric(6, 2))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.label(
+                                            RichText::new(action)
+                                                .color(COLOR_TEXT_PRIMARY)
+                                                .size(FONT_META)
+                                                .monospace(),
+                                        );
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(icons::X)
+                                                        .color(COLOR_TEXT_MUTED)
+                                                        .size(FONT_META),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .on_hover_text(x56_core::t!(
+                                                "prog-actions-remove-tooltip"
+                                            ))
+                                            .clicked()
+                                        {
+                                            remove_idx = Some(idx);
+                                        }
+                                    });
+                                });
+                        });
+                    }
+                    if let Some(idx) = remove_idx {
+                        self.remove_pending_game_action(idx);
+                    }
+
+                    let picker_label = if self.pending_game_actions.is_empty() {
+                        x56_core::t!("prog-actions-select")
+                    } else {
+                        let count_str = self.pending_game_actions.len().to_string();
+                        x56_core::t!("prog-actions-select-count", "count" => &count_str)
+                    };
+                    let picker_btn = theme::secondary_button(ui, &picker_label);
+                    if let Some(catalog) = self.action_catalogs.get(&active_game) {
+                        egui::Popup::from_toggle_button_response(&picker_btn)
+                            .id(egui::Id::unique((
+                                "prog_action_picker_popup",
+                                btn.id.as_str(),
+                            )))
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .width(360.0)
+                            .show(|ui| {
+                                render_action_picker_popup_contents(
+                                    ui,
+                                    &btn.id,
+                                    catalog,
+                                    &mut self.pending_game_actions,
+                                    &mut self.pending_game_actions_text,
+                                    &mut self.action_picker_search,
+                                    &mut self.pending_custom_action,
+                                );
+                            });
+                    }
+                } else {
+                    let ed_w = (card_w - 100.0).clamp(140.0, 260.0);
+                    let actions_hint =
+                        x56_core::t!("prog-editor-game-actions-hint", "code" => game_code);
+                    let text_resp = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.pending_game_actions_text)
+                                .desired_width(ed_w)
+                                .hint_text(actions_hint),
+                        )
+                        .on_hover_text(x56_core::t!("prog-actions-catalog-pending"));
+                    if text_resp.changed() {
+                        self.sync_pending_actions_from_text();
+                    }
+                }
+            });
+
+            ui.add_space(SPACE_XS);
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_XS);
+
+                // A native binding requires ED + game actions; a keyboard binding requires at least one key.
+                let parsed_actions = sanitize_actions(&self.pending_game_actions);
+                let native_requires_ed = self.pending_binding_mode == BindingMode::Joystick
+                    && self.active_game != GameId::EliteDangerous;
+                let missing_native_actions =
+                    self.pending_binding_mode == BindingMode::Joystick && parsed_actions.is_empty();
                 let missing_keyboard_keys = self.pending_binding_mode == BindingMode::Keyboard
                     && self.pending_keys.is_empty();
-                let can_confirm = !missing_native_actions && !missing_keyboard_keys;
+                let can_confirm =
+                    !native_requires_ed && !missing_native_actions && !missing_keyboard_keys;
                 let confirm_resp = ui
                     .add_enabled_ui(can_confirm, |ui| {
                         theme::primary_button(ui, &x56_core::t!("prog-editor-confirm"))
                     })
                     .inner;
-                let confirm_resp = if missing_native_actions {
-                    confirm_resp.on_disabled_hover_text(x56_core::t!(
-                        "prog-editor-native-needs-actions"
-                    ))
+                let confirm_resp = if native_requires_ed {
+                    confirm_resp.on_disabled_hover_text(x56_core::t!("prog-native-requires-ed"))
+                } else if missing_native_actions {
+                    confirm_resp
+                        .on_disabled_hover_text(x56_core::t!("prog-editor-native-needs-actions"))
                 } else if missing_keyboard_keys {
                     confirm_resp.on_disabled_hover_text(x56_core::t!("prog-editor-keys-required"))
                 } else {
                     confirm_resp
                 };
-                let confirm_clicked = confirm_resp.clicked();
 
-                if confirm_clicked {
-                    let name_final = if self.pending_name.trim().is_empty() {
-                        btn_label.clone()
-                    } else {
-                        self.pending_name.trim().to_string()
-                    };
-                    let parsed_actions: Vec<String> = self
-                        .pending_game_actions
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(String::from)
-                        .collect();
-
-                    let existing_cell = self.profile.get_cell(self.selected_mode, &btn.id);
-                    let existing_ed_actions = existing_cell
-                        .map(|c| c.ed_actions.clone())
-                        .unwrap_or_default();
-                    let existing_game_actions = existing_cell
-                        .map(|c| c.game_actions.clone())
-                        .unwrap_or_default();
-
-                    match self.pending_binding_mode {
-                        BindingMode::Joystick => {
-                            if parsed_actions.is_empty() {
-                                self.status_message =
-                                    Some((x56_core::t!("prog-editor-native-needs-actions"), true));
-                            } else {
-                                let mut cell = CommandCell {
-                                    button_id: btn.id.clone(),
-                                    name: name_final,
-                                    keys: Vec::new(),
-                                    steps: Vec::new(),
-                                    ed_actions: existing_ed_actions,
-                                    game_actions: existing_game_actions,
-                                };
-                                cell.set_actions_for_game(self.active_game.slug(), parsed_actions);
-
-                                // Validate on a copy so a rejected native binding does not
-                                // leave the profile in an inconsistent state.
-                                let mut candidate = self.profile.clone();
-                                candidate.set_cell(self.selected_mode, cell);
-                                candidate.set_binding_mode(btn.id.as_str(), BindingMode::Joystick);
-                                match candidate.native_binding_actions_for_game(
-                                    btn.id.as_str(),
-                                    self.active_game.slug(),
-                                ) {
-                                    Ok(_) => {
-                                        self.profile = candidate;
-                                        self.profile_mutated = true;
-                                        monitor.set_profile(self.profile.clone());
-                                        self.status_message = Some((
-                                            x56_core::t!(
-                                                "prog-editor-confirmed-msg",
-                                                "label" => &btn_label
-                                            ),
-                                            false,
-                                        ));
-                                        self.reset_editing_state();
-                                    }
-                                    Err(err) => {
-                                        let err_msg = match err {
-                                            NativeBindingError::WithoutActions { button_id } => {
-                                                x56_core::t!(
-                                                    "prog-editor-native-without-actions",
-                                                    "button" => button_id.as_str()
-                                                )
-                                            }
-                                            NativeBindingError::Divergent { button_id, modes } => {
-                                                let detail = modes
-                                                    .iter()
-                                                    .map(|(mode, actions)| {
-                                                        format!(
-                                                            "{}={}",
-                                                            mode.as_str(),
-                                                            actions.join(", ")
-                                                        )
-                                                    })
-                                                    .collect::<Vec<_>>()
-                                                    .join(" · ");
-                                                x56_core::t!(
-                                                    "prog-editor-native-divergent",
-                                                    "button" => button_id.as_str(),
-                                                    "detail" => detail.as_str()
-                                                )
-                                            }
-                                        };
-                                        self.status_message = Some((
-                                            x56_core::t!(
-                                                "prog-editor-native-invalid",
-                                                "error" => err_msg.as_str()
-                                            ),
-                                            true,
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        BindingMode::Keyboard => {
-                            if self.pending_keys.is_empty() {
-                                self.status_message =
-                                    Some((x56_core::t!("prog-editor-keys-required"), true));
-                            } else {
-                                let mut cell = CommandCell {
-                                    button_id: btn.id.clone(),
-                                    name: name_final,
-                                    keys: self.pending_keys.clone(),
-                                    steps: Vec::new(),
-                                    ed_actions: existing_ed_actions,
-                                    game_actions: existing_game_actions,
-                                };
-                                cell.set_actions_for_game(self.active_game.slug(), parsed_actions);
-
-                                self.profile.set_cell(self.selected_mode, cell);
-                                self.profile
-                                    .set_binding_mode(btn.id.as_str(), BindingMode::Keyboard);
-                                self.profile_mutated = true;
-                                monitor.set_profile(self.profile.clone());
-                                self.status_message = Some((
-                                    x56_core::t!("prog-editor-confirmed-msg", "label" => &btn_label),
-                                    false,
-                                ));
-                                self.reset_editing_state();
-                            }
-                        }
-                    }
+                if confirm_resp.clicked() {
+                    self.confirm_inline_edit(monitor, &btn.id, &btn_label);
                 }
 
                 if theme::ghost_button(ui, &x56_core::t!("prog-editor-cancel")).clicked() {
@@ -3403,6 +3513,146 @@ impl ProgrammingTab {
                 }
             });
         });
+    }
+
+    /// Applies stashed per-game action drafts and the active simulator's actions onto `cell`.
+    fn apply_pending_game_actions(&self, cell: &mut CommandCell, parsed_actions: Vec<String>) {
+        for (draft_game, draft_acts) in &self.pending_game_actions_drafts {
+            if *draft_game != self.active_game {
+                cell.set_actions_for_game(draft_game.slug(), sanitize_actions(draft_acts));
+            }
+        }
+        cell.set_actions_for_game(self.active_game.slug(), parsed_actions);
+    }
+
+    /// Validates and persists the currently open inline editor into `self.profile`.
+    pub(crate) fn confirm_inline_edit(
+        &mut self,
+        monitor: &ButtonMonitor,
+        btn_id: &str,
+        btn_label: &str,
+    ) -> bool {
+        if self.pending_binding_mode == BindingMode::Joystick
+            && self.active_game != GameId::EliteDangerous
+        {
+            self.status_message = Some((x56_core::t!("prog-native-requires-ed"), true));
+            return false;
+        }
+
+        let name_final = if self.pending_name.trim().is_empty() {
+            btn_label.to_string()
+        } else {
+            self.pending_name.trim().to_string()
+        };
+        let parsed_actions = sanitize_actions(&self.pending_game_actions);
+
+        let existing_cell = self.profile.get_cell(self.selected_mode, btn_id);
+        let existing_ed_actions = existing_cell
+            .map(|c| c.ed_actions.clone())
+            .unwrap_or_default();
+        let existing_game_actions = existing_cell
+            .map(|c| c.game_actions.clone())
+            .unwrap_or_default();
+
+        match self.pending_binding_mode {
+            BindingMode::Joystick => {
+                if parsed_actions.is_empty() {
+                    self.status_message =
+                        Some((x56_core::t!("prog-editor-native-needs-actions"), true));
+                    false
+                } else {
+                    let mut cell = CommandCell {
+                        button_id: btn_id.to_string(),
+                        name: name_final,
+                        keys: Vec::new(),
+                        steps: Vec::new(),
+                        ed_actions: existing_ed_actions,
+                        game_actions: existing_game_actions,
+                    };
+                    self.apply_pending_game_actions(&mut cell, parsed_actions);
+
+                    // Validate on a copy so a rejected native binding does not
+                    // leave the profile in an inconsistent state.
+                    let mut candidate = self.profile.clone();
+                    candidate.set_cell(self.selected_mode, cell);
+                    candidate.set_binding_mode(btn_id, BindingMode::Joystick);
+                    match candidate.native_binding_actions_for_game(btn_id, self.active_game.slug())
+                    {
+                        Ok(_) => {
+                            self.profile = candidate;
+                            self.profile_mutated = true;
+                            monitor.set_profile(self.profile.clone());
+                            self.status_message = Some((
+                                x56_core::t!(
+                                    "prog-editor-confirmed-msg",
+                                    "label" => btn_label
+                                ),
+                                false,
+                            ));
+                            self.reset_editing_state();
+                            true
+                        }
+                        Err(err) => {
+                            let err_msg = match err {
+                                NativeBindingError::WithoutActions { button_id } => x56_core::t!(
+                                    "prog-editor-native-without-actions",
+                                    "button" => button_id.as_str()
+                                ),
+                                NativeBindingError::Divergent { button_id, modes } => {
+                                    let detail = modes
+                                        .iter()
+                                        .map(|(mode, actions)| {
+                                            format!("{}={}", mode.as_str(), actions.join(", "))
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join(" · ");
+                                    x56_core::t!(
+                                        "prog-editor-native-divergent",
+                                        "button" => button_id.as_str(),
+                                        "detail" => detail.as_str()
+                                    )
+                                }
+                            };
+                            self.status_message = Some((
+                                x56_core::t!(
+                                    "prog-editor-native-invalid",
+                                    "error" => err_msg.as_str()
+                                ),
+                                true,
+                            ));
+                            false
+                        }
+                    }
+                }
+            }
+            BindingMode::Keyboard => {
+                if self.pending_keys.is_empty() {
+                    self.status_message = Some((x56_core::t!("prog-editor-keys-required"), true));
+                    false
+                } else {
+                    let mut cell = CommandCell {
+                        button_id: btn_id.to_string(),
+                        name: name_final,
+                        keys: self.pending_keys.clone(),
+                        steps: Vec::new(),
+                        ed_actions: existing_ed_actions,
+                        game_actions: existing_game_actions,
+                    };
+                    self.apply_pending_game_actions(&mut cell, parsed_actions);
+
+                    self.profile.set_cell(self.selected_mode, cell);
+                    self.profile.set_binding_mode(btn_id, BindingMode::Keyboard);
+                    self.profile_mutated = true;
+                    monitor.set_profile(self.profile.clone());
+                    self.status_message = Some((
+                        x56_core::t!("prog-editor-confirmed-msg", "label" => btn_label),
+                        false,
+                    ));
+                    self.reset_editing_state();
+                    true
+                }
+            }
+        }
     }
 
     // ========================================================================
@@ -3590,6 +3840,206 @@ impl ProgrammingTab {
 
 fn short_view_label(full: &str) -> String {
     full.split(": ").nth(1).unwrap_or(full).trim().to_string()
+}
+
+fn add_comma_actions_in(
+    pending_game_actions: &mut Vec<String>,
+    pending_game_actions_text: &mut String,
+    raw: &str,
+) -> bool {
+    let mut added = false;
+    for part in parse_comma_actions(raw) {
+        if !pending_game_actions.iter().any(|a| a == &part) {
+            pending_game_actions.push(part);
+            added = true;
+        }
+    }
+    if added {
+        *pending_game_actions_text = pending_game_actions.join(", ");
+    }
+    added
+}
+
+fn toggle_catalog_action_in(
+    pending_game_actions: &mut Vec<String>,
+    pending_game_actions_text: &mut String,
+    item: &ActionItem,
+    checked: bool,
+) {
+    if checked {
+        if !pending_game_actions
+            .iter()
+            .any(|a| action_matches_item(a, item))
+        {
+            let canonical = match &item.category {
+                Some(cat) if !cat.is_empty() => format!("{cat}:{}", item.id),
+                _ => item.id.clone(),
+            };
+            pending_game_actions.push(canonical);
+        }
+    } else {
+        pending_game_actions.retain(|a| !action_matches_item(a, item));
+    }
+    *pending_game_actions_text = pending_game_actions.join(", ");
+}
+
+/// Renders the searchable catalog + custom action picker popup without cloning `ActionCatalog`.
+fn render_action_picker_popup_contents(
+    ui: &mut Ui,
+    btn_id: &str,
+    catalog: &ActionCatalog,
+    pending_game_actions: &mut Vec<String>,
+    pending_game_actions_text: &mut String,
+    action_picker_search: &mut String,
+    pending_custom_action: &mut String,
+) {
+    ui.push_id(("prog_action_picker_search", btn_id), |ui| {
+        ui.add(
+            egui::TextEdit::singleline(action_picker_search)
+                .desired_width(ui.available_width())
+                .hint_text(x56_core::t!("prog-actions-search-hint")),
+        );
+    });
+
+    ui.add_space(SPACE_XS);
+
+    let q = action_picker_search.trim().to_lowercase();
+    egui::ScrollArea::vertical()
+        .id_salt(("prog_action_picker_scroll", btn_id))
+        .max_height(240.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut prev_cat: Option<&str> = None;
+            let mut matched_any = false;
+
+            for (idx, item) in catalog.actions.iter().enumerate() {
+                if !q.is_empty() {
+                    let matches_id = item.id.to_lowercase().contains(&q);
+                    let matches_label = item.label.to_lowercase().contains(&q);
+                    let matches_cat = item
+                        .category
+                        .as_deref()
+                        .is_some_and(|c| c.to_lowercase().contains(&q));
+                    if !matches_id && !matches_label && !matches_cat {
+                        continue;
+                    }
+                }
+
+                matched_any = true;
+                if item.category.as_deref() != prev_cat {
+                    if let Some(cat) = item.category.as_deref() {
+                        if prev_cat.is_some() {
+                            ui.add_space(SPACE_XS);
+                        }
+                        ui.label(
+                            RichText::new(cat)
+                                .color(COLOR_TEXT_MUTED)
+                                .size(FONT_META)
+                                .strong(),
+                        );
+                    }
+                    prev_cat = item.category.as_deref();
+                }
+
+                let mut checked = pending_game_actions
+                    .iter()
+                    .any(|a| action_matches_item(a, item));
+                let display_text = match &item.category {
+                    Some(cat) if item.label.starts_with(cat) => item.id.as_str(),
+                    _ => item.label.as_str(),
+                };
+                ui.push_id(("prog_action_item", idx), |ui| {
+                    if ui
+                        .checkbox(
+                            &mut checked,
+                            RichText::new(display_text).size(FONT_SMALL).monospace(),
+                        )
+                        .changed()
+                    {
+                        toggle_catalog_action_in(
+                            pending_game_actions,
+                            pending_game_actions_text,
+                            item,
+                            checked,
+                        );
+                    }
+                });
+            }
+
+            if !matched_any {
+                ui.label(
+                    RichText::new(x56_core::t!("prog-actions-no-matches"))
+                        .color(COLOR_TEXT_MUTED)
+                        .size(FONT_SMALL),
+                );
+            }
+        });
+
+    ui.add_space(SPACE_XS);
+    ui.separator();
+    ui.add_space(SPACE_XS);
+
+    ui.push_id(("prog_action_custom_row", btn_id), |ui| {
+        ui.label(
+            RichText::new(x56_core::t!("prog-actions-custom-label"))
+                .color(COLOR_TEXT_MUTED)
+                .size(FONT_META),
+        );
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let custom_w = (ui.available_width() - 80.0).max(140.0);
+            let custom_resp = ui.add(
+                egui::TextEdit::singleline(pending_custom_action)
+                    .desired_width(custom_w)
+                    .hint_text(x56_core::t!("prog-actions-custom-hint")),
+            );
+            let add_clicked =
+                theme::secondary_button(ui, &x56_core::t!("prog-actions-custom-add")).clicked();
+            let enter_submitted = (custom_resp.lost_focus() || custom_resp.has_focus())
+                && ui.input(|i| i.key_pressed(Key::Enter));
+            if add_clicked || enter_submitted {
+                let raw = pending_custom_action.clone();
+                if !raw.trim().is_empty() {
+                    add_comma_actions_in(pending_game_actions, pending_game_actions_text, &raw);
+                    pending_custom_action.clear();
+                }
+            }
+        });
+    });
+}
+
+fn action_matches_item(entry: &str, item: &ActionItem) -> bool {
+    if entry == item.id {
+        return true;
+    }
+    if let Some(ref cat) = item.category {
+        if let Some((entry_cat, entry_id)) = entry.split_once(':') {
+            return entry_cat == cat && entry_id == item.id;
+        }
+    }
+    false
+}
+
+fn parse_comma_actions(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if !out.iter().any(|existing: &String| existing == part) {
+            out.push(part.to_string());
+        }
+    }
+    out
+}
+
+fn sanitize_actions(actions: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for action in actions {
+        let trimmed = action.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
 }
 
 fn unassigned_label() -> String {
@@ -4505,5 +4955,410 @@ mod tests {
             tab.profile.binding_mode_for("stick_trigger"),
             BindingMode::Keyboard
         );
+    }
+
+    #[test]
+    fn set_active_game_reloads_open_editor_and_preserves_other_games_across_toml_roundtrip() {
+        let mut tab = ProgrammingTab::new();
+        assert!(tab.action_catalogs.contains_key(&GameId::EliteDangerous));
+        assert!(tab.action_catalogs.contains_key(&GameId::StarCitizen));
+        assert!(!tab.action_catalogs.contains_key(&GameId::DcsWorld));
+
+        let mut cell = CommandCell {
+            button_id: "stick_trigger".to_string(),
+            name: "Primary Fire".to_string(),
+            keys: vec!["Space".to_string()],
+            ..Default::default()
+        };
+        cell.set_actions_for_game(
+            GameId::EliteDangerous.slug(),
+            vec!["PrimaryFire".to_string()],
+        );
+        cell.set_actions_for_game(
+            GameId::StarCitizen.slug(),
+            vec!["spaceship_weapons:v_attack1_group1".to_string()],
+        );
+        cell.set_actions_for_game(
+            GameId::DcsWorld.slug(),
+            vec!["iCommandPlaneFire".to_string()],
+        );
+        tab.profile.set_cell(ModeSlot::M1, cell);
+
+        tab.open_inline_editor("stick_trigger");
+        assert_eq!(tab.active_game, GameId::EliteDangerous);
+        assert_eq!(tab.pending_game_actions, vec!["PrimaryFire"]);
+        assert_eq!(tab.pending_game_actions_text, "PrimaryFire");
+
+        // Switch simulator while inline editor is open: reloads SC actions and clears search/custom.
+        tab.action_picker_search = "fire".to_string();
+        tab.pending_custom_action = "TempCustom".to_string();
+        tab.set_active_game(GameId::StarCitizen);
+        assert_eq!(tab.active_game, GameId::StarCitizen);
+        assert!(tab.action_picker_search.is_empty());
+        assert!(tab.pending_custom_action.is_empty());
+        assert_eq!(
+            tab.pending_game_actions,
+            vec!["spaceship_weapons:v_attack1_group1"]
+        );
+        assert_eq!(
+            tab.pending_game_actions_text,
+            "spaceship_weapons:v_attack1_group1"
+        );
+
+        // Add a second SC action and confirm; ED and DCS actions must remain intact.
+        assert!(tab.add_pending_game_action("v_weapon_cycle_ammo_fwd"));
+        let monitor = ButtonMonitor::new();
+        assert!(tab.confirm_inline_edit(&monitor, "stick_trigger", "Trigger"));
+        assert!(tab.editing_button_id.is_none());
+
+        let mut full = x56_core::FullProfile::new("MultiSim Roundtrip");
+        full.target_game = Some(GameId::StarCitizen.slug().to_string());
+        full.programming = Some(tab.current_programming_profile());
+        let encoded = full.to_toml().expect("encode TOML");
+        let decoded = x56_core::FullProfile::from_toml(&encoded).expect("decode TOML");
+
+        let saved_cell = decoded
+            .programming
+            .as_ref()
+            .expect("programming section")
+            .get_cell(ModeSlot::M1, "stick_trigger")
+            .expect("stick_trigger cell");
+        assert_eq!(
+            saved_cell.actions_for_game(GameId::EliteDangerous.slug()),
+            vec!["PrimaryFire"]
+        );
+        assert_eq!(
+            saved_cell.actions_for_game(GameId::StarCitizen.slug()),
+            vec![
+                "spaceship_weapons:v_attack1_group1",
+                "v_weapon_cycle_ammo_fwd"
+            ]
+        );
+        assert_eq!(
+            saved_cell.actions_for_game(GameId::DcsWorld.slug()),
+            vec!["iCommandPlaneFire"]
+        );
+    }
+
+    #[test]
+    fn action_picker_multi_select_custom_and_reset_clears_all_transient_state() {
+        let mut tab = ProgrammingTab::new();
+        tab.set_active_game(GameId::StarCitizen);
+        tab.open_inline_editor("stick_btn_a");
+
+        let sc_item = ActionItem {
+            id: "v_attack1_group1".to_string(),
+            label: "spaceship_weapons / v_attack1_group1".to_string(),
+            category: Some("spaceship_weapons".to_string()),
+        };
+
+        // Canonical SC "cat:id" entry matches and unchecks cleanly.
+        tab.pending_game_actions = vec!["spaceship_weapons:v_attack1_group1".to_string()];
+        assert!(action_matches_item(
+            "spaceship_weapons:v_attack1_group1",
+            &sc_item
+        ));
+        tab.toggle_pending_catalog_action(&sc_item, false);
+        assert!(tab.pending_game_actions.is_empty());
+        assert!(tab.pending_game_actions_text.is_empty());
+
+        // Multi-select check + canonical cat:id storage + dedup + custom action + chip removal.
+        tab.toggle_pending_catalog_action(&sc_item, true);
+        tab.toggle_pending_catalog_action(&sc_item, true);
+        assert_eq!(
+            tab.pending_game_actions,
+            vec!["spaceship_weapons:v_attack1_group1"]
+        );
+
+        assert!(tab.add_pending_game_action("  CustomScAction  "));
+        assert!(!tab.add_pending_game_action("CustomScAction"));
+        assert!(!tab.add_pending_game_action("   "));
+        assert_eq!(
+            tab.pending_game_actions,
+            vec!["spaceship_weapons:v_attack1_group1", "CustomScAction"]
+        );
+        assert_eq!(
+            tab.pending_game_actions_text,
+            "spaceship_weapons:v_attack1_group1, CustomScAction"
+        );
+
+        // Comma-separated custom entry splits cleanly without storing embedded commas.
+        assert!(tab.add_pending_game_action(" CustomA , CustomB , CustomA "));
+        assert_eq!(
+            tab.pending_game_actions,
+            vec![
+                "spaceship_weapons:v_attack1_group1",
+                "CustomScAction",
+                "CustomA",
+                "CustomB"
+            ]
+        );
+        assert!(tab
+            .pending_game_actions
+            .iter()
+            .all(|entry| !entry.contains(',')));
+
+        tab.remove_pending_game_action(0);
+        assert_eq!(
+            tab.pending_game_actions,
+            vec!["CustomScAction", "CustomA", "CustomB"]
+        );
+        assert_eq!(
+            tab.pending_game_actions_text,
+            "CustomScAction, CustomA, CustomB"
+        );
+
+        // Manual comma-separated sync preserves order and deduplicates.
+        tab.pending_game_actions_text = " ActA , ActB , ActA , , ActC ".to_string();
+        tab.sync_pending_actions_from_text();
+        assert_eq!(tab.pending_game_actions, vec!["ActA", "ActB", "ActC"]);
+
+        // Reset clears every transient editor and action-picker field.
+        tab.pending_custom_action = "DraftCustom".to_string();
+        tab.action_picker_search = "attack".to_string();
+        tab.pending_game_actions_drafts
+            .insert(GameId::EliteDangerous, vec!["PrimaryFire".to_string()]);
+        tab.reset_editing_state();
+        assert!(tab.editing_button_id.is_none());
+        assert!(tab.pending_game_actions.is_empty());
+        assert!(tab.pending_game_actions_text.is_empty());
+        assert!(tab.pending_game_actions_drafts.is_empty());
+        assert!(tab.pending_custom_action.is_empty());
+        assert!(tab.action_picker_search.is_empty());
+    }
+
+    #[test]
+    fn mid_edit_simulator_switch_preserves_unsaved_ed_draft_and_confirms_both() {
+        let mut tab = ProgrammingTab::new();
+        let monitor = ButtonMonitor::new();
+        tab.open_inline_editor("stick_btn_a");
+        tab.pending_keys = vec!["F1".to_string()];
+
+        // Unsaved Elite Dangerous pick before switching simulators.
+        assert!(tab.add_pending_game_action("LandingGearToggle"));
+        tab.set_active_game(GameId::StarCitizen);
+        assert_eq!(
+            tab.pending_game_actions_drafts
+                .get(&GameId::EliteDangerous)
+                .map(Vec::as_slice),
+            Some(["LandingGearToggle".to_string()].as_slice())
+        );
+
+        // Add Star Citizen canonical pick and switch back to ED to verify round-trip draft recall.
+        let sc_item = ActionItem {
+            id: "v_attack1_group1".to_string(),
+            label: "spaceship_weapons / v_attack1_group1".to_string(),
+            category: Some("spaceship_weapons".to_string()),
+        };
+        tab.toggle_pending_catalog_action(&sc_item, true);
+        tab.set_active_game(GameId::EliteDangerous);
+        assert_eq!(tab.pending_game_actions, vec!["LandingGearToggle"]);
+        tab.set_active_game(GameId::StarCitizen);
+        assert_eq!(
+            tab.pending_game_actions,
+            vec!["spaceship_weapons:v_attack1_group1"]
+        );
+
+        assert!(tab.confirm_inline_edit(&monitor, "stick_btn_a", "Btn A"));
+        let saved = tab
+            .profile
+            .get_cell(ModeSlot::M1, "stick_btn_a")
+            .expect("stick_btn_a cell saved");
+        assert_eq!(
+            saved.actions_for_game(GameId::EliteDangerous.slug()),
+            vec!["LandingGearToggle"]
+        );
+        assert_eq!(
+            saved.actions_for_game(GameId::StarCitizen.slug()),
+            vec!["spaceship_weapons:v_attack1_group1"]
+        );
+        assert!(tab.pending_game_actions_drafts.is_empty());
+    }
+
+    #[test]
+    fn joystick_mode_survives_simulator_switch_and_cannot_confirm_outside_ed() {
+        let mut tab = ProgrammingTab::new();
+        let monitor = ButtonMonitor::new();
+
+        let mut cell = CommandCell {
+            button_id: "stick_trigger".to_string(),
+            name: "Trigger".to_string(),
+            ..Default::default()
+        };
+        cell.set_actions_for_game(
+            GameId::EliteDangerous.slug(),
+            vec!["PrimaryFire".to_string()],
+        );
+        tab.profile.set_cell(ModeSlot::M1, cell);
+        tab.profile
+            .set_binding_mode("stick_trigger", BindingMode::Joystick);
+
+        // Opening/editing while Star Citizen is active preserves the saved native mode and
+        // refuses to confirm it outside Elite Dangerous.
+        tab.set_active_game(GameId::StarCitizen);
+        tab.open_inline_editor("stick_trigger");
+        assert_eq!(tab.pending_binding_mode, BindingMode::Joystick);
+        assert!(!tab.confirm_inline_edit(&monitor, "stick_trigger", "Trigger"));
+        assert_eq!(
+            tab.status_message,
+            Some((x56_core::t!("prog-native-requires-ed"), true))
+        );
+        assert!(tab.editing_button_id.is_some());
+
+        // Switching back to Elite Dangerous keeps Joystick: it must never be silently
+        // downgraded to Keyboard by a simulator switch.
+        tab.set_active_game(GameId::EliteDangerous);
+        assert_eq!(tab.pending_binding_mode, BindingMode::Joystick);
+
+        // A Star Citizen draft can still be added without confirming the native mode there.
+        tab.set_active_game(GameId::StarCitizen);
+        assert!(tab.add_pending_game_action("spaceship_weapons:v_attack1_group1"));
+        assert_eq!(
+            tab.profile.binding_mode_for("stick_trigger"),
+            BindingMode::Joystick
+        );
+
+        // Switching back to Elite Dangerous and setting Joystick confirms cleanly while preserving SC drafts.
+        tab.set_active_game(GameId::EliteDangerous);
+        tab.pending_binding_mode = BindingMode::Joystick;
+        assert!(tab.confirm_inline_edit(&monitor, "stick_trigger", "Trigger"));
+        let saved = tab
+            .profile
+            .get_cell(ModeSlot::M1, "stick_trigger")
+            .expect("saved trigger cell");
+        assert_eq!(
+            saved.actions_for_game(GameId::EliteDangerous.slug()),
+            vec!["PrimaryFire"]
+        );
+        assert_eq!(
+            saved.actions_for_game(GameId::StarCitizen.slug()),
+            vec!["spaceship_weapons:v_attack1_group1"]
+        );
+        assert_eq!(
+            tab.profile.binding_mode_for("stick_trigger"),
+            BindingMode::Joystick
+        );
+    }
+
+    #[test]
+    fn open_inline_editor_opens_macro_recorder_for_sequence_cells() {
+        let mut tab = ProgrammingTab::new();
+        tab.profile.set_cell(
+            ModeSlot::M1,
+            CommandCell {
+                button_id: "stick_btn_b".to_string(),
+                name: "Countermeasures".to_string(),
+                steps: vec![MacroStep {
+                    keys: vec!["C".to_string()],
+                    delay_ms: 0,
+                }],
+                ..Default::default()
+            },
+        );
+        tab.open_inline_editor("stick_btn_b");
+        assert!(tab.macro_recorder_open);
+        assert_eq!(tab.macro_target_button_id.as_deref(), Some("stick_btn_b"));
+        assert_eq!(tab.macro_name_draft, "Countermeasures");
+        assert_eq!(tab.recorded_steps.len(), 1);
+        assert!(tab.editing_button_id.is_none());
+    }
+
+    #[test]
+    fn programming_tab_headless_render_with_action_picker_has_no_id_clashes() {
+        let ctx = egui::Context::default();
+        let monitor = ButtonMonitor::new();
+        let poller = LiveInputPoller::new();
+        let mut tab = ProgrammingTab::new();
+        tab.follow_hardware_mode = false;
+
+        let mut trig_cell = CommandCell {
+            button_id: "stick_trigger".to_string(),
+            name: "Weapons".to_string(),
+            keys: vec!["Space".to_string()],
+            ..Default::default()
+        };
+        trig_cell.set_actions_for_game(
+            GameId::EliteDangerous.slug(),
+            vec!["PrimaryFire".to_string(), "SecondaryFire".to_string()],
+        );
+        trig_cell.set_actions_for_game(
+            GameId::StarCitizen.slug(),
+            vec![
+                "spaceship_weapons:v_attack1_group1".to_string(),
+                "v_weapon_cycle_ammo_fwd".to_string(),
+            ],
+        );
+        trig_cell.set_actions_for_game(
+            GameId::DcsWorld.slug(),
+            vec!["iCommandPlaneFire".to_string()],
+        );
+        tab.profile.set_cell(ModeSlot::M1, trig_cell);
+        tab.open_inline_editor("stick_trigger");
+
+        let popup_id = egui::Id::unique(("prog_action_picker_popup", "stick_trigger"));
+
+        for (game, open_popup, search, width) in [
+            (GameId::EliteDangerous, true, "", 1280.0),
+            (GameId::EliteDangerous, false, "", 760.0),
+            (GameId::EliteDangerous, true, "LandingGear", 1280.0),
+            (GameId::EliteDangerous, true, "zzzz_no_match_zzz", 1280.0),
+            (GameId::StarCitizen, true, "", 1280.0),
+            (GameId::StarCitizen, true, "spaceship", 1280.0),
+            (GameId::DcsWorld, false, "", 1280.0),
+        ] {
+            tab.set_active_game(game);
+            tab.action_picker_search = search.to_string();
+            if open_popup {
+                egui::Popup::open_id(&ctx, popup_id);
+            } else {
+                egui::Popup::close_all(&ctx);
+            }
+
+            let keys_before = tab.pending_keys.clone();
+            for frame_idx in 0..2 {
+                let mut events = Vec::new();
+                if open_popup && frame_idx == 1 {
+                    // Key presses while the popup is open must not leak into pending_keys.
+                    events.push(egui::Event::Key {
+                        key: Key::K,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        tab.ui(ui, &monitor, &poller);
+                    });
+                });
+                out.textures_delta.clear();
+
+                let has_id_clash = out.shapes.iter().any(|clipped| {
+                    let dbg = format!("{:?}", clipped.shape);
+                    dbg.contains("First use of")
+                        || dbg.contains("Second use of")
+                        || dbg.contains("Double use of")
+                });
+                assert!(
+                    !has_id_clash,
+                    "egui reported a duplicate ID for {game:?} (open_popup={open_popup}, search='{search}', frame={frame_idx})"
+                );
+            }
+            if open_popup {
+                assert_eq!(
+                    tab.pending_keys, keys_before,
+                    "key press leaked into pending_keys while action picker popup was open for {game:?}"
+                );
+            }
+        }
     }
 }

@@ -18,10 +18,10 @@ use super::common;
 use super::elite::ImportMode;
 use super::xml::{self, Span};
 use super::{
-    ActionMismatch, CellActionLink, GameAdapter, GameAuditReport, GameBindingFile,
-    GameCapabilities, GameDescriptor, GameError, GameExportOptions, GameExportReport, GameId,
-    GameImportOptions, GameImportReport, GameInstallation, Interface0Conflict, MissingKeyIssue,
-    NativeHoldInfo,
+    ActionCatalog, ActionItem, ActionMismatch, CellActionLink, GameAdapter, GameAuditReport,
+    GameBindingFile, GameCapabilities, GameDescriptor, GameError, GameExportOptions,
+    GameExportReport, GameId, GameImportOptions, GameImportReport, GameInstallation,
+    Interface0Conflict, MissingKeyIssue, NativeHoldInfo,
 };
 
 /// Plantilla integrada de Star Citizen (`examples/X56DeckStarCitizen.xml`).
@@ -1803,6 +1803,32 @@ impl StarCitizenAdapter {
         }
         ScActionMapsDocument::builtin_template()
     }
+
+    fn action_catalog_from_doc(doc: &ScActionMapsDocument) -> ActionCatalog {
+        let mut seen = BTreeSet::new();
+        let mut actions = Vec::new();
+        for entry in doc.actions.values() {
+            if entry.action.is_empty() || !seen.insert(entry.action.as_str()) {
+                continue;
+            }
+            let id = entry.action.clone();
+            let category = (!entry.actionmap.is_empty()).then(|| entry.actionmap.clone());
+            let label = match &category {
+                Some(map) => format!("{map} / {id}"),
+                None => id.clone(),
+            };
+            actions.push(ActionItem {
+                id,
+                label,
+                category,
+            });
+        }
+        actions.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.id.cmp(&b.id)));
+        ActionCatalog {
+            game: GameId::StarCitizen,
+            actions,
+        }
+    }
 }
 
 impl GameAdapter for StarCitizenAdapter {
@@ -1884,6 +1910,11 @@ impl GameAdapter for StarCitizenAdapter {
         let (doc, mut report) = export_profile_to_sc(profile, &template, opts)?;
         let _written = install_sc_to_dir(&doc, &dir, opts, &mut report)?;
         Ok(report)
+    }
+
+    fn action_catalog(&self) -> Result<ActionCatalog, GameError> {
+        let doc = ScActionMapsDocument::builtin_template()?;
+        Ok(Self::action_catalog_from_doc(&doc))
     }
 }
 
@@ -2635,5 +2666,87 @@ game_path="$HOME/sc-lug-game"
         }
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn action_catalog_extracts_sorted_deduped_entries_with_categories() {
+        let adapter = StarCitizenAdapter;
+        let catalog = adapter.action_catalog().expect("SC action catalog");
+        assert_eq!(catalog.game, GameId::StarCitizen);
+        assert!(!catalog.actions.is_empty());
+
+        let ids: Vec<&str> = catalog.actions.iter().map(|a| a.id.as_str()).collect();
+        assert!(ids.contains(&"v_roll"));
+        assert!(ids.contains(&"v_pitch"));
+
+        let roll = catalog
+            .actions
+            .iter()
+            .find(|a| a.id == "v_roll")
+            .expect("v_roll present");
+        assert_eq!(roll.category.as_deref(), Some("spaceship_movement"));
+        assert_eq!(roll.label, "spaceship_movement / v_roll");
+
+        for item in &catalog.actions {
+            assert!(!item.id.is_empty());
+            assert!(item.category.is_some());
+        }
+
+        let unique: BTreeSet<&str> = ids.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            ids.len(),
+            "SC catalog must not contain duplicate ids"
+        );
+        assert!(
+            catalog
+                .actions
+                .windows(2)
+                .all(|w| (&w[0].category, &w[0].id) < (&w[1].category, &w[1].id)),
+            "SC catalog must be strictly sorted by (category, id)"
+        );
+
+        let second = adapter
+            .action_catalog()
+            .expect("SC action catalog second call");
+        assert_eq!(catalog, second);
+
+        let custom_xml = r#"
+<ActionMaps version="1">
+    <actionmap name="z_map">
+        <action name="dup_action"><rebind input="kb1_a" /></action>
+        <action name=""><rebind input="kb1_b" /></action>
+        <action name="alpha_action"><rebind input="kb1_c" /></action>
+    </actionmap>
+    <actionmap name="a_map">
+        <action name="dup_action"><rebind input="kb1_d" /></action>
+    </actionmap>
+    <actionmap name="">
+        <action name="uncategorized"><rebind input="kb1_e" /></action>
+    </actionmap>
+</ActionMaps>
+"#;
+        let custom_doc = ScActionMapsDocument::parse(custom_xml).expect("custom SC xml parses");
+        let custom_catalog = StarCitizenAdapter::action_catalog_from_doc(&custom_doc);
+        assert_eq!(
+            custom_catalog.actions,
+            vec![
+                ActionItem {
+                    id: "uncategorized".to_string(),
+                    label: "uncategorized".to_string(),
+                    category: None,
+                },
+                ActionItem {
+                    id: "dup_action".to_string(),
+                    label: "a_map / dup_action".to_string(),
+                    category: Some("a_map".to_string()),
+                },
+                ActionItem {
+                    id: "alpha_action".to_string(),
+                    label: "z_map / alpha_action".to_string(),
+                    category: Some("z_map".to_string()),
+                },
+            ]
+        );
     }
 }

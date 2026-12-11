@@ -16,11 +16,12 @@ use crate::profile::FullProfile;
 use super::common;
 use super::xml::{self, ElementSpan};
 use super::{
-    ActionMismatch as GameActionMismatch, CellActionLink as GameCellActionLink, GameAdapter,
-    GameAuditReport, GameBindingFile, GameCapabilities, GameDescriptor, GameError,
-    GameExportOptions, GameExportReport, GameId, GameImportOptions, GameImportReport,
-    GameInstallation, Interface0Conflict as GameInterface0Conflict,
-    MissingKeyIssue as GameMissingKeyIssue, NativeHoldInfo as GameNativeHoldInfo,
+    ActionCatalog, ActionItem, ActionMismatch as GameActionMismatch,
+    CellActionLink as GameCellActionLink, GameAdapter, GameAuditReport, GameBindingFile,
+    GameCapabilities, GameDescriptor, GameError, GameExportOptions, GameExportReport, GameId,
+    GameImportOptions, GameImportReport, GameInstallation,
+    Interface0Conflict as GameInterface0Conflict, MissingKeyIssue as GameMissingKeyIssue,
+    NativeHoldInfo as GameNativeHoldInfo,
 };
 
 const ELITE_GAME_SLUG: &str = "elite_dangerous";
@@ -1306,6 +1307,46 @@ impl BindsDocument {
         self.resync()?;
         Ok(true)
     }
+
+    /// Limpia todos los enlaces nativos (`<Primary>`/`<Secondary>`) de un botón físico.
+    ///
+    /// Se usa antes de reescribir un botón en modo nativo para eliminar acciones antiguas
+    /// de la plantilla que ya no pertenecen al perfil. Solo afecta a slots cuyo `Device`/`Key`
+    /// corresponde al botón indicado; los slots de teclado se conservan.
+    pub fn clear_joystick_bindings_for_button(
+        &mut self,
+        button_id: &str,
+    ) -> Result<usize, EliteError> {
+        let mut targets: Vec<(String, bool)> = Vec::new();
+        for (action, binding) in &self.actions {
+            if binding
+                .primary
+                .as_ref()
+                .and_then(BindingSlot::as_x56_button_id)
+                .as_deref()
+                == Some(button_id)
+            {
+                targets.push((action.clone(), true));
+            }
+            if binding
+                .secondary
+                .as_ref()
+                .and_then(BindingSlot::as_x56_button_id)
+                .as_deref()
+                == Some(button_id)
+            {
+                targets.push((action.clone(), false));
+            }
+        }
+
+        let mut cleared = 0;
+        for (action, is_primary) in targets {
+            if self.clear_action_slot(&action, is_primary)? {
+                cleared += 1;
+            }
+        }
+        Ok(cleared)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2028,6 +2069,8 @@ pub fn export_profile_to_binds(
             let device = ed_device_kind(default_device)
                 .map(|kind| template.infer_ed_device_name(kind))
                 .unwrap_or_else(|| default_device.to_string());
+            // Elimina acciones nativas antiguas de este botón antes de escribir el perfil.
+            doc.clear_joystick_bindings_for_button(&button_id)?;
             for action in &actions {
                 doc.set_action_primary_joystick(action, &device, &key)?;
                 claimed_native_actions.insert(action.clone());
@@ -2218,6 +2261,28 @@ impl EliteDangerousAdapter {
             }
         }
         Ok(BindsDocument::builtin_template()?)
+    }
+
+    fn action_catalog_from_doc(doc: &BindsDocument) -> ActionCatalog {
+        let mut seen = BTreeSet::new();
+        let mut actions = Vec::new();
+        for (name, bindings) in &doc.actions {
+            if name.is_empty() || !(bindings.primary.is_some() || bindings.secondary.is_some()) {
+                continue;
+            }
+            if seen.insert(name.as_str()) {
+                actions.push(ActionItem {
+                    id: name.clone(),
+                    label: name.clone(),
+                    category: None,
+                });
+            }
+        }
+        actions.sort_by(|a, b| a.id.cmp(&b.id));
+        ActionCatalog {
+            game: GameId::EliteDangerous,
+            actions,
+        }
     }
 }
 
@@ -2451,6 +2516,11 @@ impl GameAdapter for EliteDangerousAdapter {
     fn default_export_file_name(&self, preset_name: &str) -> String {
         let stem = common::sanitize_file_stem(preset_name, "X56Deck_elite_dangerous");
         format!("{stem}.4.2.binds")
+    }
+
+    fn action_catalog(&self) -> Result<ActionCatalog, GameError> {
+        let doc = BindsDocument::builtin_template()?;
+        Ok(Self::action_catalog_from_doc(&doc))
     }
 }
 
@@ -2816,6 +2886,99 @@ mod tests {
         );
         // El botón nativo no entra en `uinput_buttons`, así que no se limpia su binding.
         assert!(report.conflicts_stripped.is_empty());
+    }
+
+    #[test]
+    fn clear_joystick_bindings_for_button_only_clears_matching_slots() {
+        let xml = r#"<Root PresetName="ClearTest" MajorVersion="4" MinorVersion="2" KeyboardLayout="en-US">
+  <SomeAction>
+    <Primary Device="SaitekX56Joystick" Key="Joy_3" />
+    <Secondary Device="Keyboard" Key="Key_T" />
+  </SomeAction>
+  <OtherAction>
+    <Primary Device="SaitekX56Joystick" Key="Joy_3" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </OtherAction>
+  <KeyboardAction>
+    <Primary Device="Keyboard" Key="Key_G" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </KeyboardAction>
+</Root>"#;
+        let mut doc = BindsDocument::parse(xml).expect("parse synthetic binds");
+        assert_eq!(
+            doc.clear_joystick_bindings_for_button("stick_btn_b")
+                .expect("clear native bindings"),
+            2
+        );
+
+        let some = doc.actions.get("SomeAction").expect("SomeAction");
+        assert!(some.primary.as_ref().is_some_and(BindingSlot::is_empty));
+        assert!(some
+            .secondary
+            .as_ref()
+            .and_then(BindingSlot::as_keyboard_chord)
+            .is_some());
+
+        let other = doc.actions.get("OtherAction").expect("OtherAction");
+        assert!(other.primary.as_ref().is_some_and(BindingSlot::is_empty));
+
+        let keyboard = doc.actions.get("KeyboardAction").expect("KeyboardAction");
+        assert_eq!(
+            keyboard
+                .primary
+                .as_ref()
+                .and_then(BindingSlot::as_keyboard_chord)
+                .map(|chord| chord.display_string()),
+            Some("G".to_string())
+        );
+
+        assert_eq!(
+            doc.clear_joystick_bindings_for_button("stick_btn_b")
+                .expect("second clear is a no-op"),
+            0
+        );
+    }
+
+    #[test]
+    fn export_native_button_clears_stale_template_bindings() {
+        let mut prof = FullProfile::new("Native Clean");
+        let prog = prof.programming.get_or_insert_with(Default::default);
+        prog.set_binding_mode("thr_sw_3", BindingMode::Joystick);
+        prog.set_cell(
+            ModeSlot::M1,
+            native_cell("thr_sw_3", &["LandingGearToggle"], &[]),
+        );
+
+        let xml = r#"<Root PresetName="NativeClean" MajorVersion="4" MinorVersion="2" KeyboardLayout="en-US">
+  <LandingGearToggle>
+    <Primary Device="Keyboard" Key="Key_L" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </LandingGearToggle>
+  <StaleAction>
+    <Primary Device="SaitekX56Throttle" Key="Joy_8" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </StaleAction>
+</Root>"#;
+        let template = BindsDocument::parse(xml).expect("synthetic template");
+        let (doc, _) = export_profile_to_binds(&prof, &template, &EliteExportOptions::default())
+            .expect("export");
+
+        // La plantilla tenía StaleAction en este botón; debe quedar limpio.
+        let stale = doc.actions.get("StaleAction").expect("StaleAction exists");
+        assert!(stale.primary.as_ref().is_some_and(BindingSlot::is_empty));
+        assert!(stale.secondary.as_ref().is_none_or(BindingSlot::is_empty));
+
+        let gear = doc
+            .actions
+            .get("LandingGearToggle")
+            .expect("LandingGearToggle exists");
+        assert_eq!(
+            gear.primary
+                .as_ref()
+                .and_then(BindingSlot::as_x56_button_id)
+                .as_deref(),
+            Some("thr_sw_3")
+        );
     }
 
     #[test]
@@ -3479,5 +3642,41 @@ mod tests {
         );
         // <Secondary> duplicado (SaitekX56Joystick, Joy_1) fue limpiado a {NoDevice}.
         assert!(fire.secondary.as_ref().is_some_and(BindingSlot::is_empty));
+    }
+
+    #[test]
+    fn action_catalog_extracts_bindable_actions_sorted_and_deduped() {
+        let adapter = EliteDangerousAdapter;
+        let catalog = adapter.action_catalog().expect("ED action catalog");
+        assert_eq!(catalog.game, GameId::EliteDangerous);
+        assert!(!catalog.actions.is_empty());
+
+        let ids: Vec<&str> = catalog.actions.iter().map(|a| a.id.as_str()).collect();
+        assert!(ids.contains(&"LandingGearToggle"));
+        assert!(ids.contains(&"PrimaryFire"));
+        assert!(!ids.contains(&"YawAxisRaw"));
+        assert!(!ids.contains(&"RollAxisRaw"));
+
+        for item in &catalog.actions {
+            assert!(!item.id.is_empty());
+            assert_eq!(item.label, item.id);
+            assert_eq!(item.category, None);
+        }
+
+        let unique: BTreeSet<&str> = ids.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            ids.len(),
+            "ED catalog must not contain duplicate ids"
+        );
+        assert!(
+            catalog.actions.windows(2).all(|w| w[0].id < w[1].id),
+            "ED catalog must be strictly sorted by id"
+        );
+
+        let second = adapter
+            .action_catalog()
+            .expect("ED action catalog second call");
+        assert_eq!(catalog, second);
     }
 }
