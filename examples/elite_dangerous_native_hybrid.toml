@@ -1,0 +1,1343 @@
+version = 1
+name = "Elite Dangerous (Híbrido Nativo)"
+
+[stick]
+rgb = "#7800B6"
+spring = "green"
+
+[[stick.axes]]
+name = "X (Roll)"
+axis_id = 48
+xsat = 1000
+ysat = 1000
+deadband = 25
+curvature = 620
+profile = "s"
+hall_zero = 34905
+
+[[stick.axes]]
+name = "Y (Pitch)"
+axis_id = 49
+xsat = 1000
+ysat = 1000
+deadband = 25
+curvature = 640
+profile = "s"
+hall_zero = 33783
+
+[[stick.axes]]
+name = "Z (Twist/Yaw)"
+axis_id = 53
+xsat = 1000
+ysat = 1000
+deadband = 40
+curvature = 580
+profile = "s"
+
+[throttle]
+rgb = "#7800B6"
+
+[[throttle.axes]]
+name = "Throttle Left"
+axis_id = 48
+xsat = 1000
+ysat = 1000
+deadband = 15
+curvature = 500
+profile = "j"
+
+[[throttle.axes]]
+name = "Throttle Right"
+axis_id = 49
+xsat = 1000
+ysat = 1000
+deadband = 15
+curvature = 500
+profile = "j"
+
+[[throttle.axes]]
+name = "Rotary 1"
+axis_id = 50
+xsat = 1000
+ysat = 1000
+deadband = 15
+curvature = 500
+profile = "s"
+
+[[throttle.axes]]
+name = "Rotary 2"
+axis_id = 53
+xsat = 1000
+ysat = 1000
+deadband = 15
+curvature = 500
+profile = "s"
+
+[[throttle.axes]]
+name = "Rotary 4"
+axis_id = 54
+xsat = 1000
+ysat = 1000
+deadband = 15
+curvature = 500
+profile = "s"
+
+[[throttle.axes]]
+name = "Rotary 3"
+axis_id = 55
+xsat = 1000
+ysat = 1000
+deadband = 15
+curvature = 500
+profile = "s"
+
+[programming]
+default_binding_mode = "keyboard"
+
+[programming.binding_mode_overrides]
+stick_trigger = "joystick"
+stick_btn_a = "joystick"
+thr_btn_e = "joystick"
+stick_btn_b = "joystick"
+stick_btn_c = "joystick"
+stick_h2_up = "joystick"
+stick_h2_down = "joystick"
+stick_h2_left = "joystick"
+stick_h2_right = "joystick"
+stick_pov_up = "joystick"
+stick_pov_down = "joystick"
+stick_pov_left = "joystick"
+stick_pov_right = "joystick"
+thr_btn_h = "joystick"
+thr_btn_i = "joystick"
+thr_k1_up = "joystick"
+thr_k1_down = "joystick"
+thr_ministick_push = "joystick"
+thr_rty_f_push = "joystick"
+thr_sw_2 = "joystick"
+thr_sw_3 = "joystick"
+thr_sw_4 = "joystick"
+thr_sw_5 = "joystick"
+thr_sw_6 = "joystick"
+thr_sld = "joystick"
+
+[programming.m1]
+name = "Vuelo y Supercrucero"
+rgb = "#7800B6"
+
+[programming.m1.cells]
+
+[programming.m1.cells.stick_btn_b]
+button_id = "stick_btn_b"
+name = "Nativo: Blanco al Frente"
+
+[programming.m1.cells.stick_btn_b.game_actions]
+elite_dangerous = ["SelectTarget"]
+
+[programming.m1.cells.stick_btn_c]
+button_id = "stick_btn_c"
+name = "Nativo: Vista Libre"
+
+[programming.m1.cells.stick_btn_c.game_actions]
+elite_dangerous = ["HeadLookToggle", "HeadLookToggle_Buggy"]
+
+[programming.m1.cells.stick_btn_d]
+button_id = "stick_btn_d"
+name = "Seleccionar Mayor Amenaza"
+keys = ["H"]
+
+[programming.m1.cells.stick_h1_down]
+button_id = "stick_h1_down"
+name = "Panel de Rol (SRV / Caza)"
+keys = ["3"]
+
+[programming.m1.cells.stick_h1_left]
+button_id = "stick_h1_left"
+name = "Panel de Navegación"
+keys = ["1"]
+
+[programming.m1.cells.stick_h1_right]
+button_id = "stick_h1_right"
+name = "Panel Interno / Sistemas"
+keys = ["4"]
+
+[programming.m1.cells.stick_h1_up]
+button_id = "stick_h1_up"
+name = "Panel de Comunicaciones"
+keys = ["2"]
+
+[programming.m1.cells.stick_h2_down]
+button_id = "stick_h2_down"
+name = "Nativo: Reset PIPs (RST)"
+
+[programming.m1.cells.stick_h2_down.game_actions]
+elite_dangerous = ["ResetPowerDistribution", "ResetPowerDistribution_Buggy"]
+
+[programming.m1.cells.stick_h2_left]
+button_id = "stick_h2_left"
+name = "Nativo: PIPs Escudos (SYS)"
+
+[programming.m1.cells.stick_h2_left.game_actions]
+elite_dangerous = ["IncreaseSystemsPower", "IncreaseSystemsPower_Buggy"]
+
+[programming.m1.cells.stick_h2_right]
+button_id = "stick_h2_right"
+name = "Nativo: PIPs Armas (WEP)"
+
+[programming.m1.cells.stick_h2_right.game_actions]
+elite_dangerous = ["IncreaseWeaponsPower", "IncreaseWeaponsPower_Buggy"]
+
+[programming.m1.cells.stick_h2_up]
+button_id = "stick_h2_up"
+name = "Nativo: PIPs Motores (ENG)"
+
+[programming.m1.cells.stick_h2_up.game_actions]
+elite_dangerous = ["IncreaseEnginesPower", "IncreaseEnginesPower_Buggy"]
+
+[programming.m1.cells.stick_pinkie]
+button_id = "stick_pinkie"
+name = "Alternar Asistencia de Vuelo (FA Off/On)"
+keys = ["Z"]
+
+[programming.m1.cells.stick_pov_down]
+button_id = "stick_pov_down"
+name = "Nativo: UI Abajo"
+
+[programming.m1.cells.stick_pov_down.game_actions]
+elite_dangerous = ["UI_Down"]
+
+[programming.m1.cells.stick_pov_left]
+button_id = "stick_pov_left"
+name = "Nativo: UI Izquierda"
+
+[programming.m1.cells.stick_pov_left.game_actions]
+elite_dangerous = ["UI_Left"]
+
+[programming.m1.cells.stick_pov_right]
+button_id = "stick_pov_right"
+name = "Nativo: UI Derecha"
+
+[programming.m1.cells.stick_pov_right.game_actions]
+elite_dangerous = ["UI_Right"]
+
+[programming.m1.cells.stick_pov_up]
+button_id = "stick_pov_up"
+name = "Nativo: UI Arriba"
+
+[programming.m1.cells.stick_pov_up.game_actions]
+elite_dangerous = ["UI_Up"]
+
+[programming.m1.cells.thr_btn_h]
+button_id = "thr_btn_h"
+name = "Nativo: Parada Total (0%)"
+
+[programming.m1.cells.thr_btn_h.game_actions]
+elite_dangerous = ["SetSpeedZero", "AutoBreakBuggyButton"]
+
+[programming.m1.cells.thr_btn_i]
+button_id = "thr_btn_i"
+name = "Nativo: Invertir Empuje"
+
+[programming.m1.cells.thr_btn_i.game_actions]
+elite_dangerous = ["ToggleReverseThrottleInput", "ToggleReverseThrottleInputFreeCam"]
+
+[programming.m1.cells.thr_h3_down]
+button_id = "thr_h3_down"
+name = "Zona Azul Giro Óptimo 50%"
+keys = ["LCtrl", "5"]
+
+[programming.m1.cells.thr_h3_left]
+button_id = "thr_h3_left"
+name = "Aproximación Suave 25%"
+keys = ["LCtrl", "2"]
+
+[programming.m1.cells.thr_h3_right]
+button_id = "thr_h3_right"
+name = "Crucero Óptimo 75% (Supercrucero)"
+keys = ["LCtrl", "7"]
+
+[programming.m1.cells.thr_h3_up]
+button_id = "thr_h3_up"
+name = "Empuje 100% (Máximo)"
+keys = ["LCtrl", "0"]
+
+[programming.m1.cells.thr_h4_down]
+button_id = "thr_h4_down"
+name = "Blanco Anterior"
+keys = ["LShift", "F"]
+
+[programming.m1.cells.thr_h4_left]
+button_id = "thr_h4_left"
+name = "Volver / Atrás en UI"
+keys = ["Backspace"]
+
+[programming.m1.cells.thr_h4_right]
+button_id = "thr_h4_right"
+name = "Siguiente Blanco"
+keys = ["F"]
+
+[programming.m1.cells.thr_h4_up]
+button_id = "thr_h4_up"
+name = "Siguiente Sistema en Ruta"
+keys = ["LCtrl", "T"]
+
+[programming.m1.cells.thr_k1_down]
+button_id = "thr_k1_down"
+name = "Nativo: Grupo de Fuego Anterior"
+
+[programming.m1.cells.thr_k1_down.game_actions]
+elite_dangerous = ["CycleFireGroupPrevious", "BuggyCycleFireGroupPrevious"]
+
+[programming.m1.cells.thr_k1_up]
+button_id = "thr_k1_up"
+name = "Nativo: Siguiente Grupo de Fuego"
+
+[programming.m1.cells.thr_k1_up.game_actions]
+elite_dangerous = ["CycleFireGroupNext", "BuggyCycleFireGroupNext"]
+
+[programming.m1.cells.thr_ministick_push]
+button_id = "thr_ministick_push"
+name = "Nativo: Centrar Vista Libre"
+
+[programming.m1.cells.thr_ministick_push.game_actions]
+elite_dangerous = ["HeadLookReset"]
+
+[programming.m1.cells.thr_rty_f_push]
+button_id = "thr_rty_f_push"
+name = "Nativo: Modo HUD"
+
+[programming.m1.cells.thr_rty_f_push.game_actions]
+elite_dangerous = ["PlayerHUDModeToggle", "PlayerHUDModeToggle_Buggy"]
+
+[programming.m1.cells.thr_rty_g_push]
+button_id = "thr_rty_g_push"
+name = "Macro: Solicitar Permiso de Aterrizaje"
+keys = []
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["1"]
+delay_ms = 0
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["E"]
+delay_ms = 220
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["E"]
+delay_ms = 120
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["Space"]
+delay_ms = 150
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["S"]
+delay_ms = 120
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["Space"]
+delay_ms = 150
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["Q"]
+delay_ms = 150
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["Q"]
+delay_ms = 120
+
+[[programming.m1.cells.thr_rty_g_push.steps]]
+keys = ["1"]
+delay_ms = 150
+
+[programming.m1.cells.thr_scroll_bck]
+button_id = "thr_scroll_bck"
+name = "Pestaña UI Anterior"
+keys = ["Q"]
+
+[programming.m1.cells.thr_scroll_fwd]
+button_id = "thr_scroll_fwd"
+name = "Pestaña UI Siguiente"
+keys = ["E"]
+
+[programming.m1.cells.thr_sld]
+button_id = "thr_sld"
+name = "Nativo: Anclajes"
+
+[programming.m1.cells.thr_sld.game_actions]
+elite_dangerous = ["DeployHardpointToggle"]
+
+[programming.m1.cells.thr_sw_1]
+button_id = "thr_sw_1"
+name = "Salto Hiperespacial (Motor FSD)"
+keys = ["J"]
+
+[programming.m1.cells.thr_sw_10]
+button_id = "thr_sw_10"
+name = "Abrir Códice / Descubrimientos"
+keys = ["LCtrl", "K"]
+
+[programming.m1.cells.thr_sw_11]
+button_id = "thr_sw_11"
+name = "Suite de Cámara Libre"
+keys = ["LCtrl", "LAlt", "Space"]
+
+[programming.m1.cells.thr_sw_12]
+button_id = "thr_sw_12"
+name = "Ocultar HUD de Cámara"
+keys = ["LCtrl", "LAlt", "G"]
+
+[programming.m1.cells.thr_sw_13]
+button_id = "thr_sw_13"
+name = "Fijar Compañero de Escuadrón 1"
+keys = ["F5"]
+
+[programming.m1.cells.thr_sw_14]
+button_id = "thr_sw_14"
+name = "Nav-Lock de Escuadrón"
+keys = ["F9"]
+
+[programming.m1.cells.thr_sw_2]
+button_id = "thr_sw_2"
+name = "Nativo: Supercrucero"
+
+[programming.m1.cells.thr_sw_2.game_actions]
+elite_dangerous = ["Supercruise"]
+
+[programming.m1.cells.thr_sw_3]
+button_id = "thr_sw_3"
+name = "Nativo: Tren de Aterrizaje"
+
+[programming.m1.cells.thr_sw_3.game_actions]
+elite_dangerous = ["LandingGearToggle"]
+
+[programming.m1.cells.thr_sw_4]
+button_id = "thr_sw_4"
+name = "Nativo: Colector de Carga"
+
+[programming.m1.cells.thr_sw_4.game_actions]
+elite_dangerous = ["ToggleCargoScoop", "ToggleCargoScoop_Buggy"]
+
+[programming.m1.cells.thr_sw_5]
+button_id = "thr_sw_5"
+name = "Nativo: Luces de la Nave / Faros SRV"
+
+[programming.m1.cells.thr_sw_5.game_actions]
+elite_dangerous = ["ShipSpotLightToggle", "HeadlightsBuggyButton"]
+
+[programming.m1.cells.thr_sw_6]
+button_id = "thr_sw_6"
+name = "Nativo: Visión Nocturna"
+
+[programming.m1.cells.thr_sw_6.game_actions]
+elite_dangerous = ["NightVisionToggle", "HumanoidToggleNightVisionButton"]
+
+[programming.m1.cells.thr_sw_7]
+button_id = "thr_sw_7"
+name = "Mapa de la Galaxia"
+keys = ["LShift", "M"]
+
+[programming.m1.cells.thr_sw_8]
+button_id = "thr_sw_8"
+name = "Mapa del Sistema"
+keys = ["LCtrl", "M"]
+
+[programming.m1.cells.thr_sw_9]
+button_id = "thr_sw_9"
+name = "Alternar Líneas de Órbita"
+keys = ["O"]
+
+[programming.m1.cells.stick_trigger]
+button_id = "stick_trigger"
+name = "Nativo: Fuego Primario"
+
+[programming.m1.cells.stick_trigger.game_actions]
+elite_dangerous = ["PrimaryFire", "BuggyPrimaryFireButton", "MultiCrewPrimaryFire", "ExplorationFSSDiscoveryScan"]
+
+[programming.m1.cells.stick_btn_a]
+button_id = "stick_btn_a"
+name = "Nativo: Fuego Secundario"
+
+[programming.m1.cells.stick_btn_a.game_actions]
+elite_dangerous = ["SecondaryFire", "BuggySecondaryFireButton", "MultiCrewSecondaryFire", "ExplorationFSSTarget"]
+
+[programming.m1.cells.thr_btn_e]
+button_id = "thr_btn_e"
+name = "Nativo: Boost / Propulsores Verticales"
+
+[programming.m1.cells.thr_btn_e.game_actions]
+elite_dangerous = ["UseBoostJuice", "VerticalThrustersButton"]
+
+[programming.m2]
+name = "Minería, Exploración y SRV"
+rgb = "#0032BB"
+
+[programming.m2.cells]
+
+[programming.m2.cells.stick_btn_b]
+button_id = "stick_btn_b"
+name = "Nativo: Blanco al Frente"
+
+[programming.m2.cells.stick_btn_b.game_actions]
+elite_dangerous = ["SelectTarget"]
+
+[programming.m2.cells.stick_btn_c]
+button_id = "stick_btn_c"
+name = "Nativo: Vista Libre"
+
+[programming.m2.cells.stick_btn_c.game_actions]
+elite_dangerous = ["HeadLookToggle", "HeadLookToggle_Buggy"]
+
+[programming.m2.cells.stick_btn_d]
+button_id = "stick_btn_d"
+name = "Alternar Torreta SRV / Anclajes"
+keys = ["U"]
+
+[programming.m2.cells.stick_h1_down]
+button_id = "stick_h1_down"
+name = "Panel de Rol (SRV / Caza)"
+keys = ["3"]
+
+[programming.m2.cells.stick_h1_left]
+button_id = "stick_h1_left"
+name = "Panel de Navegación"
+keys = ["1"]
+
+[programming.m2.cells.stick_h1_right]
+button_id = "stick_h1_right"
+name = "Panel Interno / Sistemas"
+keys = ["4"]
+
+[programming.m2.cells.stick_h1_up]
+button_id = "stick_h1_up"
+name = "Panel de Comunicaciones"
+keys = ["2"]
+
+[programming.m2.cells.stick_h2_down]
+button_id = "stick_h2_down"
+name = "Nativo: Reset PIPs (RST)"
+
+[programming.m2.cells.stick_h2_down.game_actions]
+elite_dangerous = ["ResetPowerDistribution", "ResetPowerDistribution_Buggy"]
+
+[programming.m2.cells.stick_h2_left]
+button_id = "stick_h2_left"
+name = "Nativo: PIPs Escudos (SYS)"
+
+[programming.m2.cells.stick_h2_left.game_actions]
+elite_dangerous = ["IncreaseSystemsPower", "IncreaseSystemsPower_Buggy"]
+
+[programming.m2.cells.stick_h2_right]
+button_id = "stick_h2_right"
+name = "Nativo: PIPs Armas (WEP)"
+
+[programming.m2.cells.stick_h2_right.game_actions]
+elite_dangerous = ["IncreaseWeaponsPower", "IncreaseWeaponsPower_Buggy"]
+
+[programming.m2.cells.stick_h2_up]
+button_id = "stick_h2_up"
+name = "Nativo: PIPs Motores (ENG)"
+
+[programming.m2.cells.stick_h2_up.game_actions]
+elite_dangerous = ["IncreaseEnginesPower", "IncreaseEnginesPower_Buggy"]
+
+[programming.m2.cells.stick_pinkie]
+button_id = "stick_pinkie"
+name = "Freno de Mano SRV / Parada 0%"
+keys = ["X"]
+
+[programming.m2.cells.stick_pov_down]
+button_id = "stick_pov_down"
+name = "Nativo: UI Abajo"
+
+[programming.m2.cells.stick_pov_down.game_actions]
+elite_dangerous = ["UI_Down"]
+
+[programming.m2.cells.stick_pov_left]
+button_id = "stick_pov_left"
+name = "Nativo: UI Izquierda"
+
+[programming.m2.cells.stick_pov_left.game_actions]
+elite_dangerous = ["UI_Left"]
+
+[programming.m2.cells.stick_pov_right]
+button_id = "stick_pov_right"
+name = "Nativo: UI Derecha"
+
+[programming.m2.cells.stick_pov_right.game_actions]
+elite_dangerous = ["UI_Right"]
+
+[programming.m2.cells.stick_pov_up]
+button_id = "stick_pov_up"
+name = "Nativo: UI Arriba"
+
+[programming.m2.cells.stick_pov_up.game_actions]
+elite_dangerous = ["UI_Up"]
+
+[programming.m2.cells.thr_btn_h]
+button_id = "thr_btn_h"
+name = "Nativo: Parada Total (0%)"
+
+[programming.m2.cells.thr_btn_h.game_actions]
+elite_dangerous = ["SetSpeedZero", "AutoBreakBuggyButton"]
+
+[programming.m2.cells.thr_btn_i]
+button_id = "thr_btn_i"
+name = "Nativo: Invertir Empuje"
+
+[programming.m2.cells.thr_btn_i.game_actions]
+elite_dangerous = ["ToggleReverseThrottleInput", "ToggleReverseThrottleInputFreeCam"]
+
+[programming.m2.cells.thr_h3_down]
+button_id = "thr_h3_down"
+name = "Salir de FSS / DSS"
+keys = ["F2"]
+
+[programming.m2.cells.thr_h3_left]
+button_id = "thr_h3_left"
+name = "Cambiar Cara del Planeta (DSS)"
+keys = ["F3"]
+
+[programming.m2.cells.thr_h3_right]
+button_id = "thr_h3_right"
+name = "Siguiente Género Biológico (DSS)"
+keys = ["F4"]
+
+[programming.m2.cells.thr_h3_up]
+button_id = "thr_h3_up"
+name = "Entrar al Escáner FSS"
+keys = ["F1"]
+
+[programming.m2.cells.thr_h4_down]
+button_id = "thr_h4_down"
+name = "Equilibrar PIPs (2-2-2)"
+keys = ["Down"]
+
+[programming.m2.cells.thr_h4_left]
+button_id = "thr_h4_left"
+name = "Macro PIPs 2-4-0 (Velocidad)"
+keys = []
+
+[[programming.m2.cells.thr_h4_left.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.m2.cells.thr_h4_left.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_left.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_left.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_left.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_left.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[programming.m2.cells.thr_h4_right]
+button_id = "thr_h4_right"
+name = "Macro PIPs 4-2-0 (Recolección / Escudos)"
+keys = []
+
+[[programming.m2.cells.thr_h4_right.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.m2.cells.thr_h4_right.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_right.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_right.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_right.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_right.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[programming.m2.cells.thr_h4_up]
+button_id = "thr_h4_up"
+name = "Macro PIPs 2-0-4 (Minería)"
+keys = []
+
+[[programming.m2.cells.thr_h4_up.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.m2.cells.thr_h4_up.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_up.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_up.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_up.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.m2.cells.thr_h4_up.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[programming.m2.cells.thr_k1_down]
+button_id = "thr_k1_down"
+name = "Nativo: Grupo de Fuego Anterior"
+
+[programming.m2.cells.thr_k1_down.game_actions]
+elite_dangerous = ["CycleFireGroupPrevious", "BuggyCycleFireGroupPrevious"]
+
+[programming.m2.cells.thr_k1_up]
+button_id = "thr_k1_up"
+name = "Nativo: Siguiente Grupo de Fuego"
+
+[programming.m2.cells.thr_k1_up.game_actions]
+elite_dangerous = ["CycleFireGroupNext", "BuggyCycleFireGroupNext"]
+
+[programming.m2.cells.thr_ministick_push]
+button_id = "thr_ministick_push"
+name = "Nativo: Centrar Vista Libre"
+
+[programming.m2.cells.thr_ministick_push.game_actions]
+elite_dangerous = ["HeadLookReset"]
+
+[programming.m2.cells.thr_rty_f_push]
+button_id = "thr_rty_f_push"
+name = "Nativo: Modo HUD"
+
+[programming.m2.cells.thr_rty_f_push.game_actions]
+elite_dangerous = ["PlayerHUDModeToggle", "PlayerHUDModeToggle_Buggy"]
+
+[programming.m2.cells.thr_rty_g_push]
+button_id = "thr_rty_g_push"
+name = "Entrar al Escáner FSS"
+keys = ["F1"]
+
+[programming.m2.cells.thr_scroll_bck]
+button_id = "thr_scroll_bck"
+name = "Zoom - (FSS / Radar)"
+keys = ["PageDown"]
+
+[programming.m2.cells.thr_scroll_fwd]
+button_id = "thr_scroll_fwd"
+name = "Zoom + (FSS / Radar)"
+keys = ["PageUp"]
+
+[programming.m2.cells.thr_sld]
+button_id = "thr_sld"
+name = "Nativo: Anclajes"
+
+[programming.m2.cells.thr_sld.game_actions]
+elite_dangerous = ["DeployHardpointToggle"]
+
+[programming.m2.cells.thr_sw_1]
+button_id = "thr_sw_1"
+name = "Escáner de Espectro Completo (FSS)"
+keys = ["F1"]
+
+[programming.m2.cells.thr_sw_10]
+button_id = "thr_sw_10"
+name = "Mapa del Sistema"
+keys = ["LCtrl", "M"]
+
+[programming.m2.cells.thr_sw_11]
+button_id = "thr_sw_11"
+name = "Suite de Cámara Libre"
+keys = ["LCtrl", "LAlt", "Space"]
+
+[programming.m2.cells.thr_sw_12]
+button_id = "thr_sw_12"
+name = "Asistencia de Conducción SRV / FA"
+keys = ["Z"]
+
+[programming.m2.cells.thr_sw_13]
+button_id = "thr_sw_13"
+name = "Velocidad 50%"
+keys = ["LCtrl", "5"]
+
+[programming.m2.cells.thr_sw_14]
+button_id = "thr_sw_14"
+name = "Velocidad 75%"
+keys = ["LCtrl", "7"]
+
+[programming.m2.cells.thr_sw_2]
+button_id = "thr_sw_2"
+name = "Nativo: Supercrucero"
+
+[programming.m2.cells.thr_sw_2.game_actions]
+elite_dangerous = ["Supercruise"]
+
+[programming.m2.cells.thr_sw_3]
+button_id = "thr_sw_3"
+name = "Nativo: Tren de Aterrizaje"
+
+[programming.m2.cells.thr_sw_3.game_actions]
+elite_dangerous = ["LandingGearToggle"]
+
+[programming.m2.cells.thr_sw_4]
+button_id = "thr_sw_4"
+name = "Nativo: Colector de Carga"
+
+[programming.m2.cells.thr_sw_4.game_actions]
+elite_dangerous = ["ToggleCargoScoop", "ToggleCargoScoop_Buggy"]
+
+[programming.m2.cells.thr_sw_5]
+button_id = "thr_sw_5"
+name = "Nativo: Luces de la Nave / Faros SRV"
+
+[programming.m2.cells.thr_sw_5.game_actions]
+elite_dangerous = ["ShipSpotLightToggle", "HeadlightsBuggyButton"]
+
+[programming.m2.cells.thr_sw_6]
+button_id = "thr_sw_6"
+name = "Nativo: Visión Nocturna"
+
+[programming.m2.cells.thr_sw_6.game_actions]
+elite_dangerous = ["NightVisionToggle", "HumanoidToggleNightVisionButton"]
+
+[programming.m2.cells.thr_sw_7]
+button_id = "thr_sw_7"
+name = "Llamar / Despedir Nave (SRV)"
+keys = ["LCtrl", "R"]
+
+[programming.m2.cells.thr_sw_8]
+button_id = "thr_sw_8"
+name = "Macro: Solicitar Permiso de Aterrizaje"
+keys = []
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["1"]
+delay_ms = 0
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["E"]
+delay_ms = 220
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["E"]
+delay_ms = 120
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["Space"]
+delay_ms = 150
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["S"]
+delay_ms = 120
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["Space"]
+delay_ms = 150
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["Q"]
+delay_ms = 150
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["Q"]
+delay_ms = 120
+
+[[programming.m2.cells.thr_sw_8.steps]]
+keys = ["1"]
+delay_ms = 150
+
+[programming.m2.cells.thr_sw_9]
+button_id = "thr_sw_9"
+name = "Mapa de la Galaxia"
+keys = ["LShift", "M"]
+
+[programming.m2.cells.stick_trigger]
+button_id = "stick_trigger"
+name = "Nativo: Fuego Primario"
+
+[programming.m2.cells.stick_trigger.game_actions]
+elite_dangerous = ["PrimaryFire", "BuggyPrimaryFireButton", "MultiCrewPrimaryFire", "ExplorationFSSDiscoveryScan"]
+
+[programming.m2.cells.stick_btn_a]
+button_id = "stick_btn_a"
+name = "Nativo: Fuego Secundario"
+
+[programming.m2.cells.stick_btn_a.game_actions]
+elite_dangerous = ["SecondaryFire", "BuggySecondaryFireButton", "MultiCrewSecondaryFire", "ExplorationFSSTarget"]
+
+[programming.m2.cells.thr_btn_e]
+button_id = "thr_btn_e"
+name = "Nativo: Boost / Propulsores Verticales"
+
+[programming.m2.cells.thr_btn_e.game_actions]
+elite_dangerous = ["UseBoostJuice", "VerticalThrustersButton"]
+
+[programming.s1]
+name = "Combate Táctico"
+rgb = "#F30000"
+
+[programming.s1.cells]
+
+[programming.s1.cells.stick_btn_b]
+button_id = "stick_btn_b"
+name = "Nativo: Blanco al Frente"
+
+[programming.s1.cells.stick_btn_b.game_actions]
+elite_dangerous = ["SelectTarget"]
+
+[programming.s1.cells.stick_btn_c]
+button_id = "stick_btn_c"
+name = "Nativo: Vista Libre"
+
+[programming.s1.cells.stick_btn_c.game_actions]
+elite_dangerous = ["HeadLookToggle", "HeadLookToggle_Buggy"]
+
+[programming.s1.cells.stick_btn_d]
+button_id = "stick_btn_d"
+name = "Seleccionar Mayor Amenaza Hostil"
+keys = ["H"]
+
+[programming.s1.cells.stick_h1_down]
+button_id = "stick_h1_down"
+name = "Subsistema Anterior"
+keys = ["LShift", "Y"]
+
+[programming.s1.cells.stick_h1_left]
+button_id = "stick_h1_left"
+name = "Contacto Hostil Anterior"
+keys = ["LShift", "G"]
+
+[programming.s1.cells.stick_h1_right]
+button_id = "stick_h1_right"
+name = "Siguiente Contacto Hostil"
+keys = ["G"]
+
+[programming.s1.cells.stick_h1_up]
+button_id = "stick_h1_up"
+name = "Subsistema Siguiente"
+keys = ["Y"]
+
+[programming.s1.cells.stick_h2_down]
+button_id = "stick_h2_down"
+name = "Nativo: Reset PIPs (RST)"
+
+[programming.s1.cells.stick_h2_down.game_actions]
+elite_dangerous = ["ResetPowerDistribution", "ResetPowerDistribution_Buggy"]
+
+[programming.s1.cells.stick_h2_left]
+button_id = "stick_h2_left"
+name = "Nativo: PIPs Escudos (SYS)"
+
+[programming.s1.cells.stick_h2_left.game_actions]
+elite_dangerous = ["IncreaseSystemsPower", "IncreaseSystemsPower_Buggy"]
+
+[programming.s1.cells.stick_h2_right]
+button_id = "stick_h2_right"
+name = "Nativo: PIPs Armas (WEP)"
+
+[programming.s1.cells.stick_h2_right.game_actions]
+elite_dangerous = ["IncreaseWeaponsPower", "IncreaseWeaponsPower_Buggy"]
+
+[programming.s1.cells.stick_h2_up]
+button_id = "stick_h2_up"
+name = "Nativo: PIPs Motores (ENG)"
+
+[programming.s1.cells.stick_h2_up.game_actions]
+elite_dangerous = ["IncreaseEnginesPower", "IncreaseEnginesPower_Buggy"]
+
+[programming.s1.cells.stick_pinkie]
+button_id = "stick_pinkie"
+name = "Maniobra Vectorial FA-Off / On"
+keys = ["Z"]
+
+[programming.s1.cells.stick_pov_down]
+button_id = "stick_pov_down"
+name = "Nativo: UI Abajo"
+
+[programming.s1.cells.stick_pov_down.game_actions]
+elite_dangerous = ["UI_Down"]
+
+[programming.s1.cells.stick_pov_left]
+button_id = "stick_pov_left"
+name = "Nativo: UI Izquierda"
+
+[programming.s1.cells.stick_pov_left.game_actions]
+elite_dangerous = ["UI_Left"]
+
+[programming.s1.cells.stick_pov_right]
+button_id = "stick_pov_right"
+name = "Nativo: UI Derecha"
+
+[programming.s1.cells.stick_pov_right.game_actions]
+elite_dangerous = ["UI_Right"]
+
+[programming.s1.cells.stick_pov_up]
+button_id = "stick_pov_up"
+name = "Nativo: UI Arriba"
+
+[programming.s1.cells.stick_pov_up.game_actions]
+elite_dangerous = ["UI_Up"]
+
+[programming.s1.cells.thr_btn_h]
+button_id = "thr_btn_h"
+name = "Nativo: Parada Total (0%)"
+
+[programming.s1.cells.thr_btn_h.game_actions]
+elite_dangerous = ["SetSpeedZero", "AutoBreakBuggyButton"]
+
+[programming.s1.cells.thr_btn_i]
+button_id = "thr_btn_i"
+name = "Nativo: Invertir Empuje"
+
+[programming.s1.cells.thr_btn_i.game_actions]
+elite_dangerous = ["ToggleReverseThrottleInput", "ToggleReverseThrottleInputFreeCam"]
+
+[programming.s1.cells.thr_h3_down]
+button_id = "thr_h3_down"
+name = "Orden Caza SLF: Regresar a Bahía"
+keys = ["KP0"]
+
+[programming.s1.cells.thr_h3_left]
+button_id = "thr_h3_left"
+name = "Orden Caza SLF: Postura Defensiva"
+keys = ["KP1"]
+
+[programming.s1.cells.thr_h3_right]
+button_id = "thr_h3_right"
+name = "Orden Caza SLF: Mantener Formación"
+keys = ["KP6"]
+
+[programming.s1.cells.thr_h3_up]
+button_id = "thr_h3_up"
+name = "Orden Caza SLF: Atacar mi Objetivo"
+keys = ["KP3"]
+
+[programming.s1.cells.thr_h4_down]
+button_id = "thr_h4_down"
+name = "Macro PIPs 4-2-0 (Escudo + Motor)"
+keys = []
+
+[[programming.s1.cells.thr_h4_down.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.s1.cells.thr_h4_down.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_down.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_down.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_down.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_down.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[programming.s1.cells.thr_h4_left]
+button_id = "thr_h4_left"
+name = "Macro PIPs 4-0-2 (Tanque Defensivo)"
+keys = []
+
+[[programming.s1.cells.thr_h4_left.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.s1.cells.thr_h4_left.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_left.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_left.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_left.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_left.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[programming.s1.cells.thr_h4_right]
+button_id = "thr_h4_right"
+name = "Macro PIPs 2-4-0 (Intercepción)"
+keys = []
+
+[[programming.s1.cells.thr_h4_right.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.s1.cells.thr_h4_right.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_right.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_right.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_right.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_right.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[programming.s1.cells.thr_h4_up]
+button_id = "thr_h4_up"
+name = "Macro PIPs 0-2-4 (Máximo Ataque)"
+keys = []
+
+[[programming.s1.cells.thr_h4_up.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.s1.cells.thr_h4_up.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_up.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_up.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_up.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_h4_up.steps]]
+keys = ["Right"]
+delay_ms = 60
+
+[programming.s1.cells.thr_k1_down]
+button_id = "thr_k1_down"
+name = "Nativo: Grupo de Fuego Anterior"
+
+[programming.s1.cells.thr_k1_down.game_actions]
+elite_dangerous = ["CycleFireGroupPrevious", "BuggyCycleFireGroupPrevious"]
+
+[programming.s1.cells.thr_k1_up]
+button_id = "thr_k1_up"
+name = "Nativo: Siguiente Grupo de Fuego"
+
+[programming.s1.cells.thr_k1_up.game_actions]
+elite_dangerous = ["CycleFireGroupNext", "BuggyCycleFireGroupNext"]
+
+[programming.s1.cells.thr_ministick_push]
+button_id = "thr_ministick_push"
+name = "Nativo: Centrar Vista Libre"
+
+[programming.s1.cells.thr_ministick_push.game_actions]
+elite_dangerous = ["HeadLookReset"]
+
+[programming.s1.cells.thr_rty_f_push]
+button_id = "thr_rty_f_push"
+name = "Nativo: Modo HUD"
+
+[programming.s1.cells.thr_rty_f_push.game_actions]
+elite_dangerous = ["PlayerHUDModeToggle", "PlayerHUDModeToggle_Buggy"]
+
+[programming.s1.cells.thr_rty_g_push]
+button_id = "thr_rty_g_push"
+name = "Macro: Eyector Térmico + SCB"
+keys = []
+
+[[programming.s1.cells.thr_rty_g_push.steps]]
+keys = ["V"]
+delay_ms = 0
+
+[[programming.s1.cells.thr_rty_g_push.steps]]
+keys = ["B"]
+delay_ms = 350
+
+[programming.s1.cells.thr_scroll_bck]
+button_id = "thr_scroll_bck"
+name = "Pestaña UI Anterior"
+keys = ["Q"]
+
+[programming.s1.cells.thr_scroll_fwd]
+button_id = "thr_scroll_fwd"
+name = "Pestaña UI Siguiente"
+keys = ["E"]
+
+[programming.s1.cells.thr_sld]
+button_id = "thr_sld"
+name = "Nativo: Anclajes"
+
+[programming.s1.cells.thr_sld.game_actions]
+elite_dangerous = ["DeployHardpointToggle"]
+
+[programming.s1.cells.thr_sw_1]
+button_id = "thr_sw_1"
+name = "Salto Hiperespacial (Motor FSD)"
+keys = ["J"]
+
+[programming.s1.cells.thr_sw_10]
+button_id = "thr_sw_10"
+name = "Contramedidas Electrónicas (ECM)"
+keys = ["LCtrl", "C"]
+
+[programming.s1.cells.thr_sw_11]
+button_id = "thr_sw_11"
+name = "Navegación Silenciosa (Silent Running)"
+keys = ["LCtrl", "S"]
+
+[programming.s1.cells.thr_sw_12]
+button_id = "thr_sw_12"
+name = "Neutralizador de Campo (Shutdown Field)"
+keys = ["LCtrl", "F"]
+
+[programming.s1.cells.thr_sw_13]
+button_id = "thr_sw_13"
+name = "Fijar Blanco del Compañero"
+keys = ["F8"]
+
+[programming.s1.cells.thr_sw_14]
+button_id = "thr_sw_14"
+name = "Macro: Escape High-Wake (4-2-0 + Chaff + Sink + 100% + FSD)"
+keys = []
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["Down"]
+delay_ms = 0
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["Up"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["Left"]
+delay_ms = 60
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["C"]
+delay_ms = 80
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["V"]
+delay_ms = 80
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["LCtrl", "0"]
+delay_ms = 80
+
+[[programming.s1.cells.thr_sw_14.steps]]
+keys = ["J"]
+delay_ms = 120
+
+[programming.s1.cells.thr_sw_2]
+button_id = "thr_sw_2"
+name = "Nativo: Supercrucero"
+
+[programming.s1.cells.thr_sw_2.game_actions]
+elite_dangerous = ["Supercruise"]
+
+[programming.s1.cells.thr_sw_3]
+button_id = "thr_sw_3"
+name = "Nativo: Tren de Aterrizaje"
+
+[programming.s1.cells.thr_sw_3.game_actions]
+elite_dangerous = ["LandingGearToggle"]
+
+[programming.s1.cells.thr_sw_4]
+button_id = "thr_sw_4"
+name = "Nativo: Colector de Carga"
+
+[programming.s1.cells.thr_sw_4.game_actions]
+elite_dangerous = ["ToggleCargoScoop", "ToggleCargoScoop_Buggy"]
+
+[programming.s1.cells.thr_sw_5]
+button_id = "thr_sw_5"
+name = "Nativo: Luces de la Nave / Faros SRV"
+
+[programming.s1.cells.thr_sw_5.game_actions]
+elite_dangerous = ["ShipSpotLightToggle", "HeadlightsBuggyButton"]
+
+[programming.s1.cells.thr_sw_6]
+button_id = "thr_sw_6"
+name = "Nativo: Visión Nocturna"
+
+[programming.s1.cells.thr_sw_6.game_actions]
+elite_dangerous = ["NightVisionToggle", "HumanoidToggleNightVisionButton"]
+
+[programming.s1.cells.thr_sw_7]
+button_id = "thr_sw_7"
+name = "Lanzador de Señuelos (Chaff)"
+keys = ["C"]
+
+[programming.s1.cells.thr_sw_8]
+button_id = "thr_sw_8"
+name = "Eyector Térmico (Heat Sink)"
+keys = ["V"]
+
+[programming.s1.cells.thr_sw_9]
+button_id = "thr_sw_9"
+name = "Batería de Escudos (SCB)"
+keys = ["B"]
+
+[programming.s1.cells.stick_trigger]
+button_id = "stick_trigger"
+name = "Nativo: Fuego Primario"
+
+[programming.s1.cells.stick_trigger.game_actions]
+elite_dangerous = ["PrimaryFire", "BuggyPrimaryFireButton", "MultiCrewPrimaryFire", "ExplorationFSSDiscoveryScan"]
+
+[programming.s1.cells.stick_btn_a]
+button_id = "stick_btn_a"
+name = "Nativo: Fuego Secundario"
+
+[programming.s1.cells.stick_btn_a.game_actions]
+elite_dangerous = ["SecondaryFire", "BuggySecondaryFireButton", "MultiCrewSecondaryFire", "ExplorationFSSTarget"]
+
+[programming.s1.cells.thr_btn_e]
+button_id = "thr_btn_e"
+name = "Nativo: Boost / Propulsores Verticales"
+
+[programming.s1.cells.thr_btn_e.game_actions]
+elite_dangerous = ["UseBoostJuice", "VerticalThrustersButton"]
