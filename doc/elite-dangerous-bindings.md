@@ -123,3 +123,38 @@ El diseño evita cualquier conflicto de doble pulsación entre la **Interfaz 0**
 | `thr_sw_14` | **Macro: Escape High-Wake** (`4-2-0` + Chaff + Sink + 100% + FSD) | Secuencia multi-paso completa |
 
 *(El resto de controles base de Palanca y Switches `SW 1–6`, `K1`, `SC`, `SLD`, `I`, `H` mantienen su posición consistente con `M1`.)*
+
+---
+
+## 4. Sincronización Automática CLI y GUI (`.binds` ↔ `.toml`)
+
+`x56linux` incluye soporte nativo y multi-simulador para detectar tu carpeta `Options/Bindings` de Steam/Proton (AppID `359320`), auditar conflictos entre Interfaz 0 y `uinput`, vincular acciones nativas (`game_actions` bajo la clave `"elite_dangerous"`, manteniendo retrocompatibilidad al leer el campo legado `ed_actions`), configurar botones en modo nativo `BindingMode::Joystick` e inyectar archivos `.binds` con copia de seguridad `.bak` y activación opcional en `StartPreset.4.start`.
+
+### Flujo unificado con `x56 game` (y atajo `x56 elite`)
+
+```bash
+# 1. Listar simuladores e instalaciones detectadas (Elite Dangerous y resto de adaptadores)
+x56 game list
+x56 game detect --game elite
+
+# 2. Auditar un perfil TOML frente a un archivo .binds (o al preset activo)
+x56 game audit --game elite --profile examples/elite_dangerous_profile.toml --file examples/X56DeckComplete.4.2.binds
+
+# 3. Vincular acciones en `game_actions` sobre celdas existentes o importar botones hacia un modo
+#    (admite --dry-run para previsualizar sin modificar archivos)
+x56 game import --game elite --profile examples/elite_dangerous_profile.toml --output mi_perfil_ed.toml --link-only
+
+# 4. Asignar o convertir un botón a binding nativo de joystick (BindingMode::Joystick) por Interfaz 0
+x56 buttons bind --file mi_perfil_ed.toml --mode m1 --button stick_trigger --native --game elite --game-action PrimaryFire
+#    Atajo equivalente para Elite Dangerous: --ed-action PrimaryFire
+
+# 5. Exportar o inyectar en Proton (con respaldo .bak, activación en StartPreset.4.start y soporte --dry-run)
+x56 game export --game elite --profile mi_perfil_ed.toml --preset-name X56DeckCustom --install --activate
+```
+
+Los subcomandos `x56 elite detect|audit|import|export` se mantienen como atajo directo de `x56 game ... --game elite`.
+
+### Aplicación gráfica (`x56-deck` / `x56-gui`)
+
+- **Sección dedicada `Simuladores` (barra lateral):** gestor *Master-Detail* multi-simulador desde el que puedes vincular el perfil actual a Elite Dangerous (`target_game = "elite_dangerous"`), detectar carpetas `Options/Bindings`, seleccionar plantilla o archivo `.binds`, ejecutar auditorías, importar/vincular acciones hacia `game_actions` y exportar o inyectar el `.binds` en Proton (con respaldo `.bak` y activación de `StartPreset.4.start`).
+- **Editor en `Botones y Mapeo`:** cada celda permite alternar el enlace entre **Teclado** (`uinput`) y **Joystick nativo** (`BindingMode::Joystick`, identificado con el distintivo **`JOY`** en la tarjeta para que el botón quede libre en `uinput` y opere directo por Interfaz 0), además de editar las acciones vinculadas en el campo dinámico **`{ $code }:`** (`ED:` cuando Elite Dangerous está activo, o el código del simulador correspondiente).

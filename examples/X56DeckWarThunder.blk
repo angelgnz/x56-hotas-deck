@@ -1,0 +1,138 @@
+controls{
+  version:i=5
+  basePreset:t="X56DeckWarThunder"
+
+  hotkeys{
+    ID_FIRE_MGUNS{
+      joyButton:i=0
+    }
+
+    ID_FIRE_CANNONS{
+      joyButton:i=1
+    }
+
+    ID_FIRE_ADDITIONAL_GUNS{
+      joyButton:i=2
+    }
+
+    ID_BOMBS{
+      joyButton:i=3
+    }
+
+    ID_ROCKETS{
+      joyButton:i=4
+    }
+
+    ID_FLAPS{
+      keyboardKey:i=33
+    }
+
+    ID_GEAR{
+      keyboardKey:i=34
+    }
+
+    ID_AIR_BRAKE{
+      keyboardKey:i=35
+    }
+
+    ID_TOGGLE_ENGINE{
+      keyboardKey:i=23
+    }
+
+    ID_BAY_DOORS{
+      keyboardKey:i=49
+    }
+
+    ID_FLARES{
+      keyboardKey:i=48
+    }
+
+    ID_CHAFF{
+      keyboardKey:i=50
+    }
+
+    ID_LOCK_TARGET{
+      keyboardKey:i=45
+    }
+
+    ID_RADAR_SWITCH{
+      keyboardKey:i=19
+    }
+
+    ID_RADAR_LOCK{
+      keyboardKey:i=20
+    }
+
+    ID_TRIM{
+      keyboardKey:i=44
+    }
+
+    ID_OPEN_COCKPIT{
+      event{
+        keyboardKey:i=29
+        keyboardKey:i=34
+      }
+    }
+
+    ID_EJECT{
+      event{
+        keyboardKey:i=29
+        keyboardKey:i=18
+      }
+    }
+
+    ID_RELOAD_GUNS{
+      event{
+        keyboardKey:i=56
+        keyboardKey:i=19
+      }
+    }
+
+    ID_WEAPON_LOCK{
+      event{
+        keyboardKey:i=56
+        keyboardKey:i=45
+      }
+    }
+
+    ID_FLAPS_UP{
+      event{
+        keyboardKey:i=42
+        keyboardKey:i=33
+      }
+    }
+
+    ID_VIEW_COCKPIT{
+      event{
+        keyboardKey:i=59
+      }
+    }
+  }
+
+  axes{
+    ailerons{
+      axisId:i=0
+      innerDeadzone:r=0.02
+    }
+
+    elevator{
+      axisId:i=1
+      innerDeadzone:r=0.02
+    }
+
+    rudder{
+      axisId:i=5
+      innerDeadzone:r=0.04
+    }
+
+    throttle{
+      axisId:i=2
+      relative:b=no
+    }
+  }
+
+  params{
+    USEROPT_ATGM_AIM_SENS_HELICOPTER:i=100
+    USEROPT_FIX_GUN_IN_MOUSE_LOOK:b=no
+  }
+}

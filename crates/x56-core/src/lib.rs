@@ -12,16 +12,53 @@ pub use x56_proto::{AxisConfig, CurveProfile, ProtoError, RgbColor};
 pub mod buttons;
 pub mod calibrate;
 pub mod doctor;
+pub mod games;
 pub mod i18n;
 pub mod profile;
 
+pub use games::dcs;
+pub use games::elite;
+pub use games::flightgear;
+pub use games::il2;
+pub use games::msfs;
+pub use games::star_citizen;
+pub use games::war_thunder;
+pub use games::xplane;
+
 pub use buttons::{
-    all_button_descriptors, catalog_for_device, detect_current_mode, ButtonDescriptor,
+    all_button_descriptors, catalog_for_device, detect_current_mode, BindingMode, ButtonDescriptor,
     ButtonMonitor, CommandCell, LiveButtonsSnapshot, MacroStep, ModeBindings, ModeSlot,
-    ProgrammingProfile, TestTriggerStatus, TriggeredCommandEvent,
+    NativeBindingError, ProgrammingProfile, TestTriggerStatus, TriggeredCommandEvent,
 };
 pub use calibrate::{Calibrator, HallCalibrationResult};
 pub use doctor::{CheckStatus, Doctor, DoctorCheck, DoctorReport};
+pub use games::dcs::DcsAdapter;
+pub use games::elite::{
+    audit_profile_against_binds, button_id_to_ed_joy, detect_bindings_installations,
+    ed_device_kind, ed_joy_key_to_button_id, ed_key_to_x56_key, export_profile_to_binds,
+    import_binds_into_profile, inspect_bindings_dir, install_binds_to_dir,
+    parse_steam_library_folders, x56_key_to_ed_key, ActionBindings, ActionMismatch, BindingSlot,
+    BindsDocument, BindsFileInfo, CellActionLink, EdKeyChord, EliteAuditReport, EliteError,
+    EliteExportOptions, EliteExportReport, EliteImportReport, EliteInstallation, ImportMode,
+    Interface0Conflict, MissingKeyIssue, ModifierSlot, NativeHoldInfo, BUILTIN_TEMPLATE_BINDS,
+};
+pub use games::flightgear::FlightGearAdapter;
+pub use games::il2::Il2Adapter;
+pub use games::msfs::MsfsAdapter;
+pub use games::star_citizen::{
+    detect_sc_installations, inspect_sc_user_dir, sc_key_to_x56_key, x56_key_to_sc_key,
+    ScActionMapsDocument, ScKeyChord, StarCitizenAdapter, BUILTIN_SC_TEMPLATE_XML,
+};
+pub use games::war_thunder::WarThunderAdapter;
+pub use games::xplane::XPlaneAdapter;
+pub use games::{
+    adapter_for, all_game_descriptors, ActionMismatch as GameActionMismatch,
+    CellActionLink as GameCellActionLink, GameAdapter, GameAuditReport, GameBindingFile,
+    GameCapabilities, GameDescriptor, GameError, GameExportOptions, GameExportReport, GameId,
+    GameImportOptions, GameImportReport, GameInstallation,
+    Interface0Conflict as GameInterface0Conflict, MissingKeyIssue as GameMissingKeyIssue,
+    NativeHoldInfo as GameNativeHoldInfo,
+};
 pub use i18n::Language;
 pub use profile::{
     AxisProfileEntry, DeviceProfile, FullProfile, ProfileApplySummary, ProfileManager,
@@ -39,6 +76,10 @@ pub enum CoreError {
     UnknownAxis { name: String, kind: DeviceKind },
     /// Error de protocolo.
     Proto(ProtoError),
+    /// Error de integración con bindings de Elite Dangerous.
+    Elite(games::elite::EliteError),
+    /// Error genérico de adaptador de simulador.
+    Game(games::GameError),
 }
 
 impl fmt::Display for CoreError {
@@ -53,6 +94,8 @@ impl fmt::Display for CoreError {
                 write!(f, "unknown axis '{name}' for device {kind}")
             }
             Self::Proto(err) => write!(f, "protocol error: {err}"),
+            Self::Elite(err) => write!(f, "elite dangerous error: {err}"),
+            Self::Game(err) => write!(f, "simulator adapter error: {err}"),
         }
     }
 }
@@ -62,6 +105,8 @@ impl std::error::Error for CoreError {
         match self {
             Self::Transport(err) => Some(err),
             Self::Proto(err) => Some(err),
+            Self::Elite(err) => Some(err),
+            Self::Game(err) => Some(err),
             _ => None,
         }
     }
@@ -76,6 +121,18 @@ impl From<HidTransportError> for CoreError {
 impl From<ProtoError> for CoreError {
     fn from(err: ProtoError) -> Self {
         Self::Proto(err)
+    }
+}
+
+impl From<games::elite::EliteError> for CoreError {
+    fn from(err: games::elite::EliteError) -> Self {
+        Self::Elite(err)
+    }
+}
+
+impl From<games::GameError> for CoreError {
+    fn from(err: games::GameError) -> Self {
+        Self::Game(err)
     }
 }
 

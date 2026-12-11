@@ -6,9 +6,12 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use x56_core::{
-    all_button_descriptors, axis_name, catalog_for_device, parse_color, ButtonDescriptor,
-    ButtonMonitor, Calibrator, CheckStatus, CommandCell, CurveProfile, DeviceKind, Doctor,
-    FullProfile, ModeSlot, ProfileManager, ProgrammingProfile, TargetDevice, X56Descriptor,
+    adapter_for, all_button_descriptors, all_game_descriptors, audit_profile_against_binds,
+    axis_name, catalog_for_device, detect_bindings_installations, export_profile_to_binds,
+    import_binds_into_profile, install_binds_to_dir, parse_color, BindingMode, BindsDocument,
+    ButtonDescriptor, ButtonMonitor, Calibrator, CheckStatus, CurveProfile, DeviceKind, Doctor,
+    EliteExportOptions, FullProfile, GameExportOptions, GameId, GameImportOptions, ImportMode,
+    ModeSlot, NativeBindingError, ProfileManager, ProgrammingProfile, TargetDevice, X56Descriptor,
     X56Manager,
 };
 
@@ -75,6 +78,285 @@ enum Commands {
         #[command(subcommand)]
         command: ButtonsCommands,
     },
+
+    /// Integración con Elite Dangerous (.binds): detectar, auditar, importar y exportar (atajo de `x56 game ... --game elite`)
+    Elite {
+        #[command(subcommand)]
+        command: EliteCommands,
+    },
+
+    /// Integración multi-simulador (Elite Dangerous, Star Citizen, MSFS, FlightGear, DCS, War Thunder, IL-2, X-Plane)
+    Game {
+        #[command(subcommand)]
+        command: GameCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum GameCommands {
+    /// Lista todos los simuladores soportados y en hoja de ruta
+    List {
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Detecta carpetas de configuración de uno o todos los simuladores soportados
+    Detect {
+        /// Slug o alias del simulador (ej: elite, sc, dcs). Si se omite, escanea todos los implementados
+        #[arg(short, long)]
+        game: Option<String>,
+
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Audita un perfil TOML frente a los controles nativos de un simulador
+    Audit {
+        /// Slug o alias del simulador (ej: elite, sc, dcs)
+        #[arg(short, long)]
+        game: String,
+
+        /// Ruta del perfil .toml a auditar
+        #[arg(short, long)]
+        profile: PathBuf,
+
+        /// Ruta del archivo nativo de controles del simulador (opcional)
+        #[arg(short, long)]
+        file: Option<PathBuf>,
+
+        /// Sub-objetivo específico del simulador (ej: módulo/avión en DCS o X-Plane, o contexto en MSFS)
+        #[arg(long)]
+        sub_target: Option<String>,
+
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Vincula o importa asignaciones desde el archivo nativo de un simulador hacia TOML
+    Import {
+        /// Slug o alias del simulador (ej: elite, sc, dcs)
+        #[arg(short, long)]
+        game: String,
+
+        /// Perfil .toml destino (se crea si no existe al usar --mode)
+        #[arg(short, long)]
+        profile: PathBuf,
+
+        /// Archivo nativo origen del simulador (opcional)
+        #[arg(short, long)]
+        file: Option<PathBuf>,
+
+        /// Ruta de salida para el perfil .toml (por defecto: sobrescribe --profile)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// Modo destino (m1, m2, s1) para importar botones físicos
+        #[arg(short, long, ignore_case = true)]
+        mode: Option<CliModeSlot>,
+
+        /// Solo vincula acciones en celdas existentes sin importar botones nuevos
+        #[arg(long, conflicts_with = "mode")]
+        link_only: bool,
+
+        /// Actualiza las teclas del TOML desde el archivo del juego para celdas ya vinculadas
+        #[arg(long)]
+        sync_keys: bool,
+
+        /// Sobrescribe celdas ya asignadas cuando se usa --mode
+        #[arg(long)]
+        overwrite: bool,
+
+        /// Sub-objetivo específico del simulador (ej: módulo/avión en DCS o X-Plane)
+        #[arg(long)]
+        sub_target: Option<String>,
+
+        /// Simula la importación sin escribir cambios en disco
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Exporta o inyecta un perfil TOML hacia el formato nativo de un simulador
+    #[command(group(clap::ArgGroup::new("install_target").multiple(true)))]
+    Export {
+        /// Slug o alias del simulador (ej: elite, sc, dcs)
+        #[arg(short, long)]
+        game: String,
+
+        /// Ruta del perfil .toml origen
+        #[arg(short, long)]
+        profile: PathBuf,
+
+        /// Plantilla nativa base (opcional)
+        #[arg(short, long)]
+        template: Option<PathBuf>,
+
+        /// Ruta de salida del archivo generado
+        #[arg(short, long, conflicts_with_all = ["install", "dir"])]
+        output: Option<PathBuf>,
+
+        /// Instala directamente en la carpeta de configuración detectada del simulador
+        #[arg(long, group = "install_target")]
+        install: bool,
+
+        /// Directorio destino explícito para --install
+        #[arg(long, group = "install_target")]
+        dir: Option<PathBuf>,
+
+        /// Nombre de preset/perfil a exportar
+        #[arg(long)]
+        preset_name: Option<String>,
+
+        /// Distribución de teclado (ej: es-ES, en-US)
+        #[arg(long)]
+        layout: Option<String>,
+
+        /// Sub-objetivo específico del simulador (ej: módulo/avión en DCS o X-Plane)
+        #[arg(long)]
+        sub_target: Option<String>,
+
+        /// Conserva los botones X56 en Interfaz 0 aunque colisionen con uinput
+        #[arg(long)]
+        keep_conflicts: bool,
+
+        /// Activa el preset exportado (p. ej. StartPreset.4.start en Elite Dangerous)
+        #[arg(long, requires = "install_target")]
+        activate: bool,
+
+        /// Omite la creación de copias .bak antes de sobrescribir archivos existentes
+        #[arg(long)]
+        no_backup: bool,
+
+        /// Simula la exportación sin escribir cambios en disco
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum EliteCommands {
+    /// Detecta carpetas Options/Bindings de Elite Dangerous (Steam/Proton) y presets activos
+    Detect {
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Audita un perfil TOML frente a un archivo .binds (conflictos Interfaz 0 y teclas faltantes)
+    Audit {
+        /// Ruta del perfil .toml a auditar
+        #[arg(short, long)]
+        profile: PathBuf,
+
+        /// Ruta del archivo .binds (por defecto: preset activo detectado o plantilla integrada)
+        #[arg(short, long)]
+        binds: Option<PathBuf>,
+
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Exporta e inyecta un perfil TOML hacia un archivo .binds de Elite Dangerous
+    #[command(group(clap::ArgGroup::new("install_target").multiple(true)))]
+    Export {
+        /// Ruta del perfil .toml origen
+        #[arg(short, long)]
+        profile: PathBuf,
+
+        /// Plantilla .binds base (por defecto: preset activo detectado o plantilla integrada)
+        #[arg(short, long)]
+        template: Option<PathBuf>,
+
+        /// Ruta de salida del archivo .binds generado
+        #[arg(short, long, conflicts_with_all = ["install", "bindings_dir"])]
+        output: Option<PathBuf>,
+
+        /// Instala directamente en la carpeta Options/Bindings de Proton
+        #[arg(long, group = "install_target")]
+        install: bool,
+
+        /// Directorio Options/Bindings destino explícito para --install
+        #[arg(long, group = "install_target")]
+        bindings_dir: Option<PathBuf>,
+
+        /// Nombre de preset XML (`PresetName`) para el .binds generado
+        #[arg(long)]
+        preset_name: Option<String>,
+
+        /// Distribución de teclado XML (`<KeyboardLayout>`, ej. es-ES o en-US)
+        #[arg(long)]
+        layout: Option<String>,
+
+        /// Conserva los botones X56 en Interfaz 0 aunque colisionen con uinput
+        #[arg(long)]
+        keep_conflicts: bool,
+
+        /// Selecciona el preset exportado en StartPreset.4.start (con --install)
+        #[arg(long, requires = "install_target")]
+        activate: bool,
+
+        /// Omite la creación de copias .bak antes de sobrescribir archivos existentes
+        #[arg(long)]
+        no_backup: bool,
+
+        /// Simula la exportación sin escribir cambios en disco
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Vincula acciones XML o importa asignaciones desde un .binds hacia un perfil TOML
+    Import {
+        /// Perfil .toml a actualizar (se crea si no existe al usar --mode)
+        #[arg(short, long)]
+        profile: PathBuf,
+
+        /// Archivo .binds origen (por defecto: preset activo detectado o plantilla integrada)
+        #[arg(short, long)]
+        binds: Option<PathBuf>,
+
+        /// Ruta de salida para el perfil .toml (por defecto: sobrescribe --profile)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// Modo destino (m1, m2, s1) para importar botones físicos desde .binds
+        #[arg(short, long, ignore_case = true)]
+        mode: Option<CliModeSlot>,
+
+        /// Solo vincula acciones en celdas existentes sin importar botones nuevos
+        #[arg(long, conflicts_with = "mode")]
+        link_only: bool,
+
+        /// Actualiza las teclas del TOML desde el .binds para celdas ya vinculadas
+        #[arg(long)]
+        sync_keys: bool,
+
+        /// Sobrescribe celdas ya asignadas cuando se usa --mode
+        #[arg(long)]
+        overwrite: bool,
+
+        /// Simula la importación sin escribir cambios en disco
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -121,13 +403,33 @@ struct ButtonsBindArgs {
     #[arg(short, long)]
     button: String,
 
-    /// Teclas separadas por '+' o ',' (ej: Ctrl+Shift+F5)
+    /// Teclas separadas por '+' o ',' (ej: Ctrl+Shift+F5). No usar con --native.
     #[arg(short, long)]
-    keys: String,
+    keys: Option<String>,
+
+    /// Enlaza el botón directamente al joystick del juego (sin emitir teclas).
+    #[arg(long, conflicts_with_all = ["keyboard", "keys"])]
+    native: bool,
+
+    /// Fuerza binding por teclado (emisión uinput).
+    #[arg(long)]
+    keyboard: bool,
 
     /// Nombre del comando (por defecto: etiqueta del botón)
     #[arg(short, long)]
     name: Option<String>,
+
+    /// Simulador destino para --game-action / --native (slug o alias, ej: elite, sc, dcs)
+    #[arg(long)]
+    game: Option<String>,
+
+    /// Acciones del simulador vinculadas (repetible, ej: --game-action PrimaryFire)
+    #[arg(long = "game-action")]
+    game_actions: Vec<String>,
+
+    /// Acciones XML de Elite Dangerous vinculadas (atajo para --game elite --game-action)
+    #[arg(long = "ed-action")]
+    ed_actions: Vec<String>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
@@ -349,6 +651,135 @@ fn main() -> ExitCode {
             ButtonsCommands::Status { json } => handle_buttons_status(json),
             ButtonsCommands::Bind(args) => handle_buttons_bind(args),
             ButtonsCommands::Run { path } => handle_buttons_run(&path),
+        },
+        Commands::Elite { command } => match command {
+            EliteCommands::Detect { json } => handle_elite_detect(json),
+            EliteCommands::Audit {
+                profile,
+                binds,
+                json,
+            } => handle_elite_audit(&profile, binds.as_deref(), json),
+            EliteCommands::Export {
+                profile,
+                template,
+                output,
+                install,
+                bindings_dir,
+                preset_name,
+                layout,
+                keep_conflicts,
+                activate,
+                no_backup,
+                dry_run,
+                json,
+            } => handle_elite_export(
+                &profile,
+                template.as_deref(),
+                output.as_deref(),
+                install,
+                bindings_dir.as_deref(),
+                preset_name,
+                layout,
+                keep_conflicts,
+                activate,
+                no_backup,
+                dry_run,
+                json,
+            ),
+            EliteCommands::Import {
+                profile,
+                binds,
+                output,
+                mode,
+                link_only,
+                sync_keys,
+                overwrite,
+                dry_run,
+                json,
+            } => handle_elite_import(
+                &profile,
+                binds.as_deref(),
+                output.as_deref(),
+                mode,
+                link_only,
+                sync_keys,
+                overwrite,
+                dry_run,
+                json,
+            ),
+        },
+        Commands::Game { command } => match command {
+            GameCommands::List { json } => handle_game_list(json),
+            GameCommands::Detect { game, json } => handle_game_detect(game.as_deref(), json),
+            GameCommands::Audit {
+                game,
+                profile,
+                file,
+                sub_target,
+                json,
+            } => handle_game_audit(
+                &game,
+                &profile,
+                file.as_deref(),
+                sub_target.as_deref(),
+                json,
+            ),
+            GameCommands::Import {
+                game,
+                profile,
+                file,
+                output,
+                mode,
+                link_only,
+                sync_keys,
+                overwrite,
+                sub_target,
+                dry_run,
+                json,
+            } => handle_game_import(
+                &game,
+                &profile,
+                file.as_deref(),
+                output.as_deref(),
+                mode,
+                link_only,
+                sync_keys,
+                overwrite,
+                sub_target,
+                dry_run,
+                json,
+            ),
+            GameCommands::Export {
+                game,
+                profile,
+                template,
+                output,
+                install,
+                dir,
+                preset_name,
+                layout,
+                sub_target,
+                keep_conflicts,
+                activate,
+                no_backup,
+                dry_run,
+                json,
+            } => handle_game_export(
+                &game,
+                &profile,
+                template.as_deref(),
+                output.as_deref(),
+                install,
+                dir.as_deref(),
+                preset_name,
+                layout,
+                sub_target,
+                keep_conflicts,
+                activate,
+                no_backup,
+                dry_run,
+                json,
+            ),
         },
     }
 }
@@ -927,13 +1358,83 @@ fn parse_keys(input: &str) -> Vec<String> {
         .collect()
 }
 
-/// Valida el botón y asigna la celda en el modo indicado; devuelve el descriptor del botón.
+/// Emite un error en JSON (`{"error": "..."}`) por stdout cuando `json` es `true`,
+/// o por stderr en modo texto, devolviendo [`ExitCode::FAILURE`].
+fn report_cli_error(json: bool, msg: &str) -> ExitCode {
+    if json {
+        let payload = serde_json::json!({ "error": msg });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload)
+                .unwrap_or_else(|_| "{\"error\":\"internal error\"}".to_string())
+        );
+    } else {
+        eprintln!("{msg}");
+    }
+    ExitCode::FAILURE
+}
+
+/// Crea un directorio temporal único para simulaciones `--dry-run` sin tocar archivos reales.
+fn unique_dry_run_dir() -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "x56_dry_run_{}_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+        seq
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Valida el botón y asigna la celda en el modo indicado para Elite Dangerous.
+#[cfg(test)]
 fn apply_bind(
     profile: &mut FullProfile,
     mode: ModeSlot,
     button_id: &str,
-    keys: Vec<String>,
+    keys: Option<Vec<String>>,
     name: Option<String>,
+    ed_actions: Vec<String>,
+    native: bool,
+) -> Result<ButtonDescriptor, String> {
+    apply_bind_for_game(
+        profile,
+        mode,
+        button_id,
+        keys,
+        name,
+        GameId::EliteDangerous,
+        Vec::new(),
+        ed_actions,
+        native,
+    )
+}
+
+/// Valida el botón y asigna la celda en el modo indicado para cualquier simulador;
+/// devuelve el descriptor del botón.
+///
+/// Con `native == true` el botón queda libre para que el simulador lo lea por Interfaz 0
+/// (sin teclas ni pasos de macro en ninguno de los modos) y se exige al menos una acción
+/// vinculada para el simulador objetivo (ya sea nueva o existente en la celda/modos).
+/// En modo teclado se conservan `steps` y `keys` existentes si `keys` es `None` y la celda ya
+/// estaba asignada; además se preservan las `game_actions` de otros simuladores.
+#[allow(clippy::too_many_arguments)]
+fn apply_bind_for_game(
+    profile: &mut FullProfile,
+    mode: ModeSlot,
+    button_id: &str,
+    keys: Option<Vec<String>>,
+    name: Option<String>,
+    target_game: GameId,
+    game_actions: Vec<String>,
+    ed_actions: Vec<String>,
+    native: bool,
 ) -> Result<ButtonDescriptor, String> {
     let descriptor = all_button_descriptors()
         .into_iter()
@@ -941,19 +1442,102 @@ fn apply_bind(
         .ok_or_else(|| {
             format!("botón desconocido '{button_id}' (usa `x56 buttons list` para ver los IDs)")
         })?;
-    if keys.is_empty() {
-        return Err("--keys no contiene ninguna tecla".to_string());
+
+    // Trabaja sobre una copia para que un fallo de validación no deje el perfil a medias.
+    let mut programming = profile.programming.clone().unwrap_or_default();
+    // Reutiliza la celda previa para conservar `steps` y acciones de otros simuladores.
+    let mut cell = programming
+        .get_cell(mode, &descriptor.id)
+        .cloned()
+        .unwrap_or_default();
+
+    if native {
+        if keys.as_ref().is_some_and(|k| !k.is_empty()) {
+            return Err("no combines --native con --keys".to_string());
+        }
+        cell.keys.clear();
+        cell.steps.clear();
+        // Al pasar a modo nativo (global al botón), limpia teclas/macros residuales en los demás modos.
+        for other_mode in ModeSlot::ALL {
+            if other_mode == mode {
+                continue;
+            }
+            let cells = &mut programming.bindings_for_mut(other_mode).cells;
+            let should_remove = if let Some(other_cell) = cells.get_mut(&descriptor.id) {
+                other_cell.keys.clear();
+                other_cell.steps.clear();
+                !other_cell.is_configured()
+            } else {
+                false
+            };
+            if should_remove {
+                cells.remove(&descriptor.id);
+            }
+        }
+    } else {
+        match keys {
+            Some(k) => {
+                if k.is_empty() {
+                    return Err("--keys no contiene ninguna tecla".to_string());
+                }
+                cell.keys = k;
+                cell.steps.clear();
+            }
+            None => {
+                if !cell.is_assigned() {
+                    return Err("--keys no contiene ninguna tecla".to_string());
+                }
+            }
+        }
     }
-    let cell = CommandCell {
-        button_id: descriptor.id.clone(),
-        name: name.unwrap_or_else(|| descriptor.label.to_string()),
-        keys,
-        steps: Vec::new(),
-    };
-    profile
-        .programming
-        .get_or_insert_with(ProgrammingProfile::default)
-        .set_cell(mode, cell);
+
+    cell.button_id = descriptor.id.clone();
+    if let Some(name) = name {
+        cell.name = name;
+    } else if cell.name.trim().is_empty() {
+        cell.name = descriptor.label.to_string();
+    }
+
+    if target_game == GameId::EliteDangerous {
+        let mut merged = game_actions;
+        merged.extend(ed_actions);
+        if !merged.is_empty() {
+            cell.set_actions_for_game(GameId::EliteDangerous.slug(), merged);
+        }
+    } else {
+        if !game_actions.is_empty() {
+            cell.set_actions_for_game(target_game.slug(), game_actions);
+        }
+        if !ed_actions.is_empty() {
+            cell.set_actions_for_game(GameId::EliteDangerous.slug(), ed_actions);
+        }
+    }
+
+    programming.set_cell(mode, cell);
+    programming.set_binding_mode(
+        &descriptor.id,
+        if native {
+            BindingMode::Joystick
+        } else {
+            BindingMode::Keyboard
+        },
+    );
+
+    if native {
+        if let Err(err) =
+            programming.native_binding_actions_for_game(&descriptor.id, target_game.slug())
+        {
+            return Err(match err {
+                NativeBindingError::WithoutActions { .. } => {
+                    "--native requiere al menos una --game-action / --ed-action (ej: --ed-action PrimaryFire)"
+                        .to_string()
+                }
+                other => other.to_string(),
+            });
+        }
+    }
+
+    profile.programming = Some(programming);
     Ok(descriptor)
 }
 
@@ -977,8 +1561,36 @@ fn handle_buttons_bind(args: ButtonsBindArgs) -> ExitCode {
         FullProfile::new(name)
     };
 
-    let keys = parse_keys(&args.keys);
-    let descriptor = match apply_bind(&mut profile, mode, &args.button, keys.clone(), args.name) {
+    let target_game = if let Some(ref g) = args.game {
+        match parse_game_id(g) {
+            Ok(id) => id,
+            Err(err) => {
+                eprintln!("Error: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else if !args.ed_actions.is_empty() {
+        GameId::EliteDangerous
+    } else if let Some(tg) = profile.target_game.as_deref().and_then(GameId::from_slug) {
+        tg
+    } else {
+        GameId::EliteDangerous
+    };
+
+    let keys = args.keys.as_deref().map(parse_keys);
+    // `--keyboard` solo fuerza el comportamiento por defecto; clap impide combinarlo con --native.
+    let native = args.native && !args.keyboard;
+    let descriptor = match apply_bind_for_game(
+        &mut profile,
+        mode,
+        &args.button,
+        keys,
+        args.name,
+        target_game,
+        args.game_actions,
+        args.ed_actions,
+        native,
+    ) {
         Ok(d) => d,
         Err(err) => {
             eprintln!("Error: {err}");
@@ -991,13 +1603,38 @@ fn handle_buttons_bind(args: ButtonsBindArgs) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    println!(
-        "[{}] {} ({}) -> {}",
-        mode.as_str(),
-        descriptor.id,
-        descriptor.label,
-        keys.join(" + ")
-    );
+    if native {
+        let actions = profile
+            .programming
+            .as_ref()
+            .and_then(|p| {
+                p.native_binding_actions_for_game(&descriptor.id, target_game.slug())
+                    .ok()
+            })
+            .unwrap_or_default();
+        println!(
+            "Botón {} ({}) enlazado al joystick ({}) en {}: {}",
+            descriptor.label,
+            descriptor.id,
+            target_game.short_code(),
+            mode.as_str(),
+            actions.join(", ")
+        );
+    } else {
+        let display = profile
+            .programming
+            .as_ref()
+            .and_then(|p| p.get_cell(mode, &descriptor.id))
+            .map(|c| c.keys_display())
+            .unwrap_or_default();
+        println!(
+            "[{}] {} ({}) -> {}",
+            mode.as_str(),
+            descriptor.id,
+            descriptor.label,
+            display
+        );
+    }
     println!("Perfil guardado en {}", args.file.display());
     ExitCode::SUCCESS
 }
@@ -1032,7 +1669,7 @@ fn handle_buttons_run(path: &Path) -> ExitCode {
         eprintln!("Aviso: el perfil no contiene asignaciones de botones ([programming]).");
         ProgrammingProfile::default()
     });
-    let assigned = programming.total_assigned_count();
+    let assigned = programming.total_configured_count();
 
     install_sigint_handler();
     let monitor = ButtonMonitor::new();
@@ -1100,6 +1737,1093 @@ fn handle_buttons_run(path: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+// ---------------------------------------------------------------------------
+// Elite Dangerous (.binds) subcommands
+// ---------------------------------------------------------------------------
+
+fn resolve_binds_document(binds_path: Option<&Path>) -> Result<(BindsDocument, String), String> {
+    if let Some(path) = binds_path {
+        let doc = BindsDocument::load_from_file(path)
+            .map_err(|err| format!("Error leyendo {}: {err}", path.display()))?;
+        return Ok((doc, path.display().to_string()));
+    }
+
+    let installations = detect_bindings_installations();
+    for inst in installations {
+        if let Some(active) = inst.resolve_active_binds_path() {
+            let doc = BindsDocument::load_from_file(&active)
+                .map_err(|err| format!("Error leyendo {}: {err}", active.display()))?;
+            return Ok((doc, active.display().to_string()));
+        }
+    }
+
+    let doc = BindsDocument::builtin_template()
+        .map_err(|err| format!("Error cargando plantilla integrada: {err}"))?;
+    Ok((doc, "builtin:X56DeckComplete.4.2.binds".to_string()))
+}
+
+fn handle_elite_detect(json: bool) -> ExitCode {
+    let installations = detect_bindings_installations();
+    if json {
+        let payload: Vec<serde_json::Value> = installations
+            .iter()
+            .map(|inst| {
+                serde_json::json!({
+                    "bindings_dir": inst.bindings_dir,
+                    "start_preset_path": inst.start_preset_path,
+                    "active_presets": inst.active_presets,
+                    "active_binds_path": inst.resolve_active_binds_path(),
+                    "binds_files": inst.binds_files,
+                    "binding_errors_log": inst.binding_errors_log,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "[]".to_string())
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    if installations.is_empty() {
+        println!("No se detectaron carpetas Options/Bindings de Elite Dangerous (AppID 359320).");
+        println!("Usa X56_ED_BINDINGS_DIR o --bindings-dir para indicar una ruta manual.");
+        return ExitCode::SUCCESS;
+    }
+
+    for inst in installations {
+        println!("Carpeta Bindings : {}", inst.bindings_dir.display());
+        if let Some(ref sp) = inst.start_preset_path {
+            println!("StartPreset      : {}", sp.display());
+        }
+        if !inst.active_presets.is_empty() {
+            println!("Presets activos  : {}", inst.active_presets.join(", "));
+        }
+        if let Some(active) = inst.resolve_active_binds_path() {
+            println!("Archivo activo   : {}", active.display());
+        }
+        println!("Archivos .binds  : {}", inst.binds_files.len());
+        for f in &inst.binds_files {
+            println!(
+                "  • {} -> Preset='{}' (v{}.{})",
+                f.file_name, f.preset_name, f.major_version, f.minor_version
+            );
+        }
+        if let Some(ref log) = inst.binding_errors_log {
+            println!("BindingLoadingErrors.log:\n{log}");
+        }
+        println!();
+    }
+
+    ExitCode::SUCCESS
+}
+
+fn handle_elite_audit(profile_path: &Path, binds_path: Option<&Path>, json: bool) -> ExitCode {
+    let profile = match FullProfile::load_from_file(profile_path) {
+        Ok(p) => p,
+        Err(err) => {
+            return report_cli_error(
+                json,
+                &format!("Error cargando perfil {}: {err}", profile_path.display()),
+            );
+        }
+    };
+    let (binds, source_desc) = match resolve_binds_document(binds_path) {
+        Ok(res) => res,
+        Err(err) => return report_cli_error(json, &err),
+    };
+
+    let report = audit_profile_against_binds(&profile, &binds);
+
+    if json {
+        let payload = serde_json::json!({
+            "source": source_desc,
+            "clean": report.is_clean(),
+            "report": report,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+        );
+        return if report.is_clean() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+
+    println!("Auditoría Elite Dangerous (.binds)");
+    println!(
+        "  Perfil TOML : {} ({})",
+        profile.name,
+        profile_path.display()
+    );
+    println!(
+        "  Archivo ED  : {} [Preset='{}', Layout={}]",
+        source_desc,
+        report.preset_name,
+        report.keyboard_layout.as_deref().unwrap_or("desconocido")
+    );
+    println!(
+        "  Cobertura   : {}/{} celdas emparejadas ({} con acciones explícitas)",
+        report.matched_cells, report.total_cells_checked, report.explicit_ed_actions_count
+    );
+    println!(
+        "  Hold nativo : {} botones libres en Interfaz 0",
+        report.native_hold_buttons.len()
+    );
+    for h in &report.native_hold_buttons {
+        println!("    • {} -> {}", h.button_id, h.ed_actions.join(", "));
+    }
+
+    if !report.interface0_conflicts.is_empty() {
+        println!(
+            "\nCONFLICTOS Interfaz 0 ({}):",
+            report.interface0_conflicts.len()
+        );
+        for c in &report.interface0_conflicts {
+            let modes: Vec<&str> = c.modes.iter().map(ModeSlot::as_str).collect();
+            println!(
+                "  ! {} [modos {}] también está asignado en .binds a: {}",
+                c.button_id,
+                modes.join(", "),
+                c.ed_actions.join(", ")
+            );
+        }
+    }
+
+    if !report.missing_keys.is_empty() {
+        println!(
+            "\nTECLAS FALTANTES EN .binds ({}):",
+            report.missing_keys.len()
+        );
+        for m in &report.missing_keys {
+            let tag = if m.from_macro_step {
+                "paso macro"
+            } else {
+                "celda"
+            };
+            println!(
+                "  ! [{}] {} ({}, {}): tecla '{}' no asignada en .binds",
+                m.mode.as_str(),
+                m.button_id,
+                m.cell_name,
+                tag,
+                m.keys_display
+            );
+        }
+    }
+
+    if !report.mismatched_ed_actions.is_empty() {
+        println!(
+            "\nDESAJUSTES ed_actions ({}):",
+            report.mismatched_ed_actions.len()
+        );
+        for mm in &report.mismatched_ed_actions {
+            println!(
+                "  ! [{}] {} -> {}: TOML='{}' vs .binds='{}'",
+                mm.mode.as_str(),
+                mm.button_id,
+                mm.ed_action,
+                mm.toml_keys,
+                mm.binds_keys
+            );
+        }
+    }
+
+    if !report.native_binding_errors.is_empty() {
+        println!(
+            "\nERRORES DE BINDING NATIVO ({}):",
+            report.native_binding_errors.len()
+        );
+        for err in &report.native_binding_errors {
+            println!("  ! {err}");
+        }
+    }
+
+    if report.is_clean() {
+        println!("\nEstado: LIMPIO (sin conflictos ni teclas faltantes).");
+        ExitCode::SUCCESS
+    } else {
+        println!("\nEstado: SE DETECTARON PROBLEMAS.");
+        ExitCode::FAILURE
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_elite_export(
+    profile_path: &Path,
+    template_path: Option<&Path>,
+    output_path: Option<&Path>,
+    install: bool,
+    bindings_dir: Option<&Path>,
+    preset_name: Option<String>,
+    layout: Option<String>,
+    keep_conflicts: bool,
+    activate: bool,
+    no_backup: bool,
+    dry_run: bool,
+    json: bool,
+) -> ExitCode {
+    let profile = match FullProfile::load_from_file(profile_path) {
+        Ok(p) => p,
+        Err(err) => {
+            return report_cli_error(
+                json,
+                &format!("Error cargando perfil {}: {err}", profile_path.display()),
+            );
+        }
+    };
+    let (template, template_desc) = match resolve_binds_document(template_path) {
+        Ok(res) => res,
+        Err(err) => return report_cli_error(json, &err),
+    };
+
+    let opts = EliteExportOptions {
+        preset_name,
+        keyboard_layout: layout,
+        strip_conflicting_interface0: !keep_conflicts,
+        activate_start_preset: activate,
+        create_backup: !no_backup,
+    };
+
+    let (doc, mut report) = match export_profile_to_binds(&profile, &template, &opts) {
+        Ok(res) => res,
+        Err(err) => {
+            return report_cli_error(json, &format!("Error exportando .binds: {err}"));
+        }
+    };
+
+    let written_path = if install || bindings_dir.is_some() {
+        let target_dir = if let Some(dir) = bindings_dir {
+            dir.to_path_buf()
+        } else {
+            let detections = detect_bindings_installations();
+            let Some(first) = detections.into_iter().next() else {
+                return report_cli_error(
+                    json,
+                    "No se detectó carpeta Options/Bindings; especifica --bindings-dir o --output.",
+                );
+            };
+            first.bindings_dir
+        };
+
+        if dry_run {
+            let dest = target_dir.join(doc.expected_file_name());
+            report.output_path = Some(dest.clone());
+            report.start_preset_updated = opts.activate_start_preset;
+            dest
+        } else {
+            match install_binds_to_dir(&doc, &target_dir, &opts, &mut report) {
+                Ok(p) => p,
+                Err(err) => {
+                    return report_cli_error(
+                        json,
+                        &format!("Error instalando .binds en {}: {err}", target_dir.display()),
+                    );
+                }
+            }
+        }
+    } else {
+        let dest = output_path
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(doc.expected_file_name()));
+        if !dry_run {
+            if let Err(err) = std::fs::write(&dest, doc.to_xml()) {
+                return report_cli_error(
+                    json,
+                    &format!("Error escribiendo {}: {err}", dest.display()),
+                );
+            }
+        }
+        report.output_path = Some(dest.clone());
+        dest
+    };
+
+    if json {
+        let payload = serde_json::json!({
+            "template": template_desc,
+            "dry_run": dry_run,
+            "report": report,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    if dry_run {
+        println!("Simulación de exportación Elite Dangerous (.binds) [DRY-RUN]");
+    } else {
+        println!("Exportación Elite Dangerous (.binds) completada");
+    }
+    println!("  Plantilla        : {template_desc}");
+    println!("  Preset XML       : {}", report.preset_name);
+    println!(
+        "  Archivo {} : {}",
+        if dry_run { "destino " } else { "generado" },
+        written_path.display()
+    );
+    if let Some(ref bak) = report.backup_path {
+        println!("  Respaldo .binds  : {}", bak.display());
+    }
+    if report.start_preset_updated {
+        println!(
+            "  StartPreset      : {} '{}'",
+            if dry_run {
+                "Se activaría"
+            } else {
+                "Actualizado a"
+            },
+            report.preset_name
+        );
+    }
+    if let Some(ref sp_bak) = report.start_preset_backup {
+        println!("  Respaldo StartPr.: {}", sp_bak.display());
+    }
+
+    let mut total_actions = report.actions_updated.clone();
+    for act in &report.native_actions_updated {
+        if !total_actions.contains(act) {
+            total_actions.push(act.clone());
+        }
+    }
+    println!(
+        "  Acciones parched : {} ({})",
+        total_actions.len(),
+        if total_actions.is_empty() {
+            "ninguna".to_string()
+        } else {
+            total_actions.join(", ")
+        }
+    );
+    println!(
+        "  Botones nativos  : {} ({})",
+        report.native_buttons.len(),
+        if report.native_buttons.is_empty() {
+            "ninguno".to_string()
+        } else {
+            report.native_buttons.join(", ")
+        }
+    );
+    println!(
+        "  Acciones nativas : {} ({})",
+        report.native_actions_updated.len(),
+        if report.native_actions_updated.is_empty() {
+            "ninguna".to_string()
+        } else {
+            report.native_actions_updated.join(", ")
+        }
+    );
+    println!("  Conflictos limp. : {}", report.conflicts_stripped.len());
+    if !report.unlinked_cells.is_empty() {
+        let unlinked: Vec<String> = report
+            .unlinked_cells
+            .iter()
+            .map(|(m, b)| format!("[{}] {}", m.as_str(), b))
+            .collect();
+        println!(
+            "  Celdas sin link  : {} ({})",
+            report.unlinked_cells.len(),
+            unlinked.join(", ")
+        );
+    }
+
+    ExitCode::SUCCESS
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_elite_import(
+    profile_path: &Path,
+    binds_path: Option<&Path>,
+    output_path: Option<&Path>,
+    mode: Option<CliModeSlot>,
+    link_only: bool,
+    sync_keys: bool,
+    overwrite: bool,
+    dry_run: bool,
+    json: bool,
+) -> ExitCode {
+    let mut profile = if profile_path.exists() {
+        match FullProfile::load_from_file(profile_path) {
+            Ok(p) => p,
+            Err(err) => {
+                return report_cli_error(
+                    json,
+                    &format!("Error cargando perfil {}: {err}", profile_path.display()),
+                );
+            }
+        }
+    } else if mode.is_some() && !link_only {
+        let name = profile_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Elite Dangerous".to_string());
+        FullProfile::new(name)
+    } else {
+        return report_cli_error(
+            json,
+            &format!(
+                "El perfil {} no existe (especifica --mode para crear uno nuevo al importar).",
+                profile_path.display()
+            ),
+        );
+    };
+
+    let (binds, source_desc) = match resolve_binds_document(binds_path) {
+        Ok(res) => res,
+        Err(err) => return report_cli_error(json, &err),
+    };
+
+    let strategy = match (link_only, mode) {
+        (true, _) | (false, None) => ImportMode::LinkExisting {
+            sync_keys_from_binds: sync_keys,
+        },
+        (false, Some(m)) => ImportMode::ImportToMode {
+            target_mode: m.into(),
+            overwrite,
+        },
+    };
+
+    let report = match import_binds_into_profile(&mut profile, &binds, strategy) {
+        Ok(r) => r,
+        Err(err) => {
+            return report_cli_error(json, &format!("Error importando desde .binds: {err}"));
+        }
+    };
+    if profile.target_game.is_none() {
+        profile.target_game = Some(GameId::EliteDangerous.slug().to_string());
+    }
+
+    let dest = output_path.unwrap_or(profile_path);
+    if !dry_run {
+        if let Err(err) = profile.save_to_file(dest) {
+            return report_cli_error(
+                json,
+                &format!("Error guardando perfil {}: {err}", dest.display()),
+            );
+        }
+    }
+
+    if json {
+        let payload = serde_json::json!({
+            "source": source_desc,
+            "output": dest,
+            "dry_run": dry_run,
+            "report": report,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    if dry_run {
+        println!("Simulación de importación / vinculación Elite Dangerous [DRY-RUN]");
+        println!("  Perfil destino       : {} (no guardado)", dest.display());
+    } else {
+        println!("Importación / vinculación Elite Dangerous completada");
+        println!("  Perfil guardado      : {}", dest.display());
+    }
+    println!("  Origen .binds        : {source_desc}");
+    println!("  Celdas vinculadas    : {}", report.cells_linked);
+    println!("  Teclas sincronizadas : {}", report.cells_keys_synced);
+    println!("  Celdas importadas    : {}", report.cells_imported);
+    println!("  Celdas omitidas      : {}", report.cells_skipped);
+    println!(
+        "  Hold nativos intact. : {}",
+        report.native_holds_preserved.len()
+    );
+
+    ExitCode::SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// Multi-simulator (`x56 game ...`) subcommands
+// ---------------------------------------------------------------------------
+
+fn parse_game_id(slug: &str) -> Result<GameId, String> {
+    GameId::from_slug(slug).ok_or_else(|| {
+        let valid: Vec<&str> = GameId::ALL.into_iter().map(|g| g.slug()).collect();
+        format!(
+            "simulador desconocido '{slug}'. Disponibles: {}",
+            valid.join(", ")
+        )
+    })
+}
+
+fn handle_game_list(json: bool) -> ExitCode {
+    let descs = all_game_descriptors();
+    if json {
+        let rows: Vec<serde_json::Value> = descs
+            .iter()
+            .map(|d| {
+                let detected_count = if d.capabilities.implemented {
+                    adapter_for(d.id).detect().len()
+                } else {
+                    0
+                };
+                serde_json::json!({
+                    "slug": d.slug,
+                    "short_code": d.short_code,
+                    "name": d.name,
+                    "native_format": d.native_format,
+                    "platform_hint": d.platform_hint,
+                    "status": if d.capabilities.implemented { "ready" } else { "coming_soon" },
+                    "detected_installations": detected_count,
+                    "capabilities": d.capabilities,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&rows).unwrap_or_else(|_| "[]".to_string())
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    println!("Simuladores en x56linux:");
+    println!("------------------------");
+    for d in descs {
+        let status = if d.capabilities.implemented {
+            let n = adapter_for(d.id).detect().len();
+            if n > 0 {
+                format!("LISTO ({n} detectada)")
+            } else {
+                "LISTO (manual)".to_string()
+            }
+        } else {
+            "PRÓXIMAMENTE".to_string()
+        };
+        println!(
+            "• {:<16} [{}] {:<20} {:<26} -> {}",
+            d.slug, d.short_code, d.name, d.native_format, status
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+fn handle_game_detect(game_slug: Option<&str>, json: bool) -> ExitCode {
+    let targets: Vec<GameId> = match game_slug {
+        Some(s) => match parse_game_id(s) {
+            Ok(g) => vec![g],
+            Err(err) => return report_cli_error(json, &format!("Error: {err}")),
+        },
+        None => GameId::ALL
+            .into_iter()
+            .filter(|g| adapter_for(*g).descriptor().capabilities.implemented)
+            .collect(),
+    };
+
+    let mut all_found = Vec::new();
+    for g in targets {
+        let adapter = adapter_for(g);
+        if !adapter.descriptor().capabilities.implemented {
+            if game_slug.is_some() && !json {
+                eprintln!(
+                    "Aviso: el adaptador de '{}' aún está marcado como Próximamente.",
+                    g.display_name()
+                );
+            }
+            continue;
+        }
+        all_found.extend(adapter.detect());
+    }
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&all_found).unwrap_or_else(|_| "[]".to_string())
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    if all_found.is_empty() {
+        println!("No se detectaron instalaciones automáticas para los simuladores seleccionados.");
+        return ExitCode::SUCCESS;
+    }
+
+    for inst in all_found {
+        println!(
+            "Simulador : {} [{}]",
+            inst.game.display_name(),
+            inst.runtime_tag
+        );
+        println!("Carpeta   : {}", inst.config_dir.display());
+        if let Some(ref active) = inst.active_file {
+            println!("Activo    : {}", active.display());
+        }
+        println!("Archivos  : {}", inst.files.len());
+        for f in &inst.files {
+            println!(
+                "  • {} -> {} {}",
+                f.file_name,
+                f.label,
+                if f.is_active { "[activo]" } else { "" }
+            );
+        }
+        for w in &inst.warnings {
+            println!("  Aviso: {w}");
+        }
+        println!();
+    }
+    ExitCode::SUCCESS
+}
+
+fn handle_game_audit(
+    game_slug: &str,
+    profile_path: &Path,
+    file_path: Option<&Path>,
+    sub_target: Option<&str>,
+    json: bool,
+) -> ExitCode {
+    let game = match parse_game_id(game_slug) {
+        Ok(g) => g,
+        Err(err) => return report_cli_error(json, &format!("Error: {err}")),
+    };
+    let profile = match FullProfile::load_from_file(profile_path) {
+        Ok(p) => p,
+        Err(err) => {
+            return report_cli_error(
+                json,
+                &format!("Error cargando perfil {}: {err}", profile_path.display()),
+            );
+        }
+    };
+    let adapter = adapter_for(game);
+    let report = match adapter.audit_with_sub_target(&profile, file_path, sub_target) {
+        Ok(r) => r,
+        Err(err) => {
+            return report_cli_error(
+                json,
+                &format!("Error auditando {}: {err}", game.display_name()),
+            );
+        }
+    };
+
+    if json {
+        let payload = serde_json::json!({
+            "clean": report.is_clean(),
+            "report": report,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+        );
+        return if report.is_clean() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+
+    println!("Auditoría {} ({})", game.display_name(), report.preset_name);
+    println!(
+        "  Perfil TOML : {} ({})",
+        profile.name,
+        profile_path.display()
+    );
+    if let Some(ref layout) = report.keyboard_layout {
+        println!("  Layout      : {layout}");
+    }
+    if let Some(sub) = sub_target {
+        println!("  Sub-objetivo: {sub}");
+    }
+    println!(
+        "  Cobertura   : {}/{} celdas emparejadas ({} con acciones explícitas)",
+        report.matched_cells, report.total_cells_checked, report.explicit_actions_count
+    );
+    println!(
+        "  Hold nativo : {} botones libres en Interfaz 0",
+        report.native_hold_buttons.len()
+    );
+    for h in &report.native_hold_buttons {
+        println!("    • {} -> {}", h.button_id, h.actions.join(", "));
+    }
+
+    if !report.interface0_conflicts.is_empty() {
+        println!(
+            "\nCONFLICTOS Interfaz 0 ({}):",
+            report.interface0_conflicts.len()
+        );
+        for c in &report.interface0_conflicts {
+            let modes: Vec<&str> = c.modes.iter().map(ModeSlot::as_str).collect();
+            println!(
+                "  ! {} [modos {}] también está asignado en el simulador a: {}",
+                c.button_id,
+                modes.join(", "),
+                c.actions.join(", ")
+            );
+        }
+    }
+
+    if !report.missing_keys.is_empty() {
+        println!("\nTECLAS FALTANTES ({}):", report.missing_keys.len());
+        for m in &report.missing_keys {
+            let tag = if m.from_macro_step {
+                "paso macro"
+            } else {
+                "celda"
+            };
+            println!(
+                "  ! [{}] {} ({}, {}): tecla '{}' no asignada en el simulador",
+                m.mode.as_str(),
+                m.button_id,
+                m.cell_name,
+                tag,
+                m.keys_display
+            );
+        }
+    }
+
+    if !report.mismatched_actions.is_empty() {
+        println!("\nDESAJUSTES ({}):", report.mismatched_actions.len());
+        for mm in &report.mismatched_actions {
+            println!(
+                "  ! [{}] {} -> {}: TOML='{}' vs simulador='{}'",
+                mm.mode.as_str(),
+                mm.button_id,
+                mm.action,
+                mm.toml_keys,
+                mm.game_keys
+            );
+        }
+    }
+
+    if !report.native_binding_errors.is_empty() {
+        println!(
+            "\nERRORES DE BINDING NATIVO ({}):",
+            report.native_binding_errors.len()
+        );
+        for err in &report.native_binding_errors {
+            println!("  ! {err}");
+        }
+    }
+
+    if report.is_clean() {
+        println!("\nEstado: LIMPIO (sin conflictos ni teclas faltantes).");
+        ExitCode::SUCCESS
+    } else {
+        println!("\nEstado: SE DETECTARON PROBLEMAS.");
+        ExitCode::FAILURE
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_game_import(
+    game_slug: &str,
+    profile_path: &Path,
+    file_path: Option<&Path>,
+    output_path: Option<&Path>,
+    mode: Option<CliModeSlot>,
+    link_only: bool,
+    sync_keys: bool,
+    overwrite: bool,
+    sub_target: Option<String>,
+    dry_run: bool,
+    json: bool,
+) -> ExitCode {
+    let game = match parse_game_id(game_slug) {
+        Ok(g) => g,
+        Err(err) => return report_cli_error(json, &format!("Error: {err}")),
+    };
+    let mut profile = if profile_path.exists() {
+        match FullProfile::load_from_file(profile_path) {
+            Ok(p) => p,
+            Err(err) => {
+                return report_cli_error(
+                    json,
+                    &format!("Error cargando perfil {}: {err}", profile_path.display()),
+                );
+            }
+        }
+    } else if mode.is_some() && !link_only {
+        let name = profile_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| game.display_name().to_string());
+        FullProfile::new(name)
+    } else {
+        return report_cli_error(
+            json,
+            &format!(
+                "El perfil {} no existe (especifica --mode para crear uno nuevo).",
+                profile_path.display()
+            ),
+        );
+    };
+
+    let strategy = match (link_only, mode) {
+        (true, _) | (false, None) => ImportMode::LinkExisting {
+            sync_keys_from_binds: sync_keys,
+        },
+        (false, Some(m)) => ImportMode::ImportToMode {
+            target_mode: m.into(),
+            overwrite,
+        },
+    };
+    let adapter = adapter_for(game);
+    let report = match adapter.import(
+        &mut profile,
+        file_path,
+        &GameImportOptions {
+            mode: strategy,
+            sub_target,
+        },
+    ) {
+        Ok(r) => r,
+        Err(err) => {
+            return report_cli_error(
+                json,
+                &format!("Error importando {}: {err}", game.display_name()),
+            );
+        }
+    };
+
+    let dest = output_path.unwrap_or(profile_path);
+    if !dry_run {
+        if let Err(err) = profile.save_to_file(dest) {
+            return report_cli_error(json, &format!("Error guardando {}: {err}", dest.display()));
+        }
+    }
+
+    if json {
+        let val = if dry_run {
+            let mut obj = serde_json::to_value(&report).unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(map) = obj.as_object_mut() {
+                map.insert("dry_run".to_string(), serde_json::Value::Bool(true));
+                map.insert(
+                    "output".to_string(),
+                    serde_json::Value::String(dest.display().to_string()),
+                );
+            }
+            obj
+        } else {
+            serde_json::to_value(&report).unwrap_or_else(|_| serde_json::json!({}))
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string())
+        );
+    } else {
+        if dry_run {
+            println!(
+                "Simulación de importación {} [DRY-RUN] -> {} (no guardado)",
+                game.display_name(),
+                dest.display()
+            );
+        } else {
+            println!(
+                "Importación {} completada -> {}",
+                game.display_name(),
+                dest.display()
+            );
+        }
+        println!(
+            "  vinculadas: {}, sincronizadas: {}, importadas: {}, omitidas: {}, hold nativos: {}",
+            report.cells_linked,
+            report.cells_keys_synced,
+            report.cells_imported,
+            report.cells_skipped,
+            report.native_holds_preserved.len()
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_game_export(
+    game_slug: &str,
+    profile_path: &Path,
+    template_path: Option<&Path>,
+    output_path: Option<&Path>,
+    install: bool,
+    dir: Option<&Path>,
+    preset_name: Option<String>,
+    layout: Option<String>,
+    sub_target: Option<String>,
+    keep_conflicts: bool,
+    activate: bool,
+    no_backup: bool,
+    dry_run: bool,
+    json: bool,
+) -> ExitCode {
+    let game = match parse_game_id(game_slug) {
+        Ok(g) => g,
+        Err(err) => return report_cli_error(json, &format!("Error: {err}")),
+    };
+    let profile = match FullProfile::load_from_file(profile_path) {
+        Ok(p) => p,
+        Err(err) => {
+            return report_cli_error(
+                json,
+                &format!("Error cargando perfil {}: {err}", profile_path.display()),
+            );
+        }
+    };
+    let adapter = adapter_for(game);
+    let opts = GameExportOptions {
+        preset_name,
+        keyboard_layout: layout,
+        sub_target,
+        strip_conflicting_interface0: !keep_conflicts,
+        activate_preset: activate,
+        create_backup: !no_backup,
+    };
+
+    let preset_hint = opts.preset_name.as_deref().unwrap_or("");
+    let report = if dry_run {
+        let intended_output = if install || dir.is_some() {
+            let target_dir = if let Some(d) = dir {
+                d.to_path_buf()
+            } else {
+                match adapter.detect().into_iter().next() {
+                    Some(inst) => inst.config_dir,
+                    None => {
+                        return report_cli_error(
+                            json,
+                            &format!(
+                                "Error exportando {}: {}",
+                                game.display_name(),
+                                x56_core::GameError::ConfigDirNotFound(game)
+                            ),
+                        );
+                    }
+                }
+            };
+            target_dir.join(adapter.default_export_file_name(preset_hint))
+        } else {
+            output_path
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from(adapter.default_export_file_name(preset_hint)))
+        };
+
+        let temp_dir = unique_dry_run_dir();
+        let preview_file = temp_dir.join(adapter.default_export_file_name(preset_hint));
+        let dry_opts = GameExportOptions {
+            create_backup: false,
+            activate_preset: false,
+            ..opts.clone()
+        };
+        let res = adapter.export_to_file(&profile, template_path, &preview_file, &dry_opts);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        res.map(|mut rep| {
+            rep.output_path = Some(intended_output);
+            rep.backup_path = None;
+            rep.preset_activated = opts.activate_preset;
+            rep.preset_backup = None;
+            rep
+        })
+    } else if install || dir.is_some() {
+        adapter.inject(&profile, template_path, dir, &opts)
+    } else {
+        let dest = output_path
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(adapter.default_export_file_name(preset_hint)));
+        adapter.export_to_file(&profile, template_path, &dest, &opts)
+    };
+
+    match report {
+        Ok(rep) => {
+            if json {
+                let val = if dry_run {
+                    let mut obj =
+                        serde_json::to_value(&rep).unwrap_or_else(|_| serde_json::json!({}));
+                    if let Some(map) = obj.as_object_mut() {
+                        map.insert("dry_run".to_string(), serde_json::Value::Bool(true));
+                    }
+                    obj
+                } else {
+                    serde_json::to_value(&rep).unwrap_or_else(|_| serde_json::json!({}))
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                if dry_run {
+                    println!(
+                        "Simulación de exportación {} [DRY-RUN]",
+                        game.display_name()
+                    );
+                } else {
+                    println!("Exportación {} completada", game.display_name());
+                }
+                println!("  Preset           : {}", rep.preset_name);
+                println!(
+                    "  Archivo {} : {}",
+                    if dry_run { "destino " } else { "generado" },
+                    rep.output_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "-".to_string())
+                );
+                if let Some(ref bak) = rep.backup_path {
+                    println!("  Respaldo         : {}", bak.display());
+                }
+                if rep.preset_activated {
+                    println!(
+                        "  Preset activado  : {}",
+                        if dry_run { "Sí (simulado)" } else { "Sí" }
+                    );
+                }
+                if let Some(ref pbak) = rep.preset_backup {
+                    println!("  Respaldo preset  : {}", pbak.display());
+                }
+                println!(
+                    "  Acciones         : {} ({})",
+                    rep.actions_updated.len(),
+                    if rep.actions_updated.is_empty() {
+                        "ninguna".to_string()
+                    } else {
+                        rep.actions_updated.join(", ")
+                    }
+                );
+                println!(
+                    "  Botones nativos  : {} ({})",
+                    rep.native_buttons.len(),
+                    if rep.native_buttons.is_empty() {
+                        "ninguno".to_string()
+                    } else {
+                        rep.native_buttons.join(", ")
+                    }
+                );
+                println!(
+                    "  Acciones nativas : {} ({})",
+                    rep.native_actions_updated.len(),
+                    if rep.native_actions_updated.is_empty() {
+                        "ninguna".to_string()
+                    } else {
+                        rep.native_actions_updated.join(", ")
+                    }
+                );
+                println!("  Conflictos limp. : {}", rep.conflicts_stripped.len());
+                if !rep.unlinked_cells.is_empty() {
+                    let unlinked: Vec<String> = rep
+                        .unlinked_cells
+                        .iter()
+                        .map(|(m, b)| format!("[{}] {}", m.as_str(), b))
+                        .collect();
+                    println!(
+                        "  Celdas sin link  : {} ({})",
+                        rep.unlinked_cells.len(),
+                        unlinked.join(", ")
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => report_cli_error(
+            json,
+            &format!("Error exportando {}: {err}", game.display_name()),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1148,9 +2872,321 @@ mod tests {
     }
 
     #[test]
+    fn parses_elite_subcommands() {
+        assert!(Cli::try_parse_from(["x56", "elite", "detect", "--json"]).is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "audit",
+            "--profile",
+            "p.toml",
+            "--binds",
+            "b.binds",
+            "--json"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "export",
+            "--profile",
+            "p.toml",
+            "--install",
+            "--activate",
+            "--preset-name",
+            "MyPreset",
+            "--dry-run"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "export",
+            "--profile",
+            "p.toml",
+            "--bindings-dir",
+            "/tmp/ed",
+            "--activate"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "export",
+            "--profile",
+            "p.toml",
+            "--install",
+            "--bindings-dir",
+            "/tmp/ed",
+            "--activate"
+        ])
+        .is_ok());
+        // Conflictos y requisitos de `elite export`.
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "export",
+            "--profile",
+            "p.toml",
+            "--output",
+            "out.binds",
+            "--install"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "export",
+            "--profile",
+            "p.toml",
+            "--output",
+            "out.binds",
+            "--bindings-dir",
+            "/tmp/ed"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "export",
+            "--profile",
+            "p.toml",
+            "--activate"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "import",
+            "--profile",
+            "p.toml",
+            "--link-only",
+            "--sync-keys",
+            "--dry-run"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "import",
+            "--profile",
+            "p.toml",
+            "--link-only",
+            "--mode",
+            "m1"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "buttons",
+            "bind",
+            "--file",
+            "p.toml",
+            "--mode",
+            "m1",
+            "--button",
+            "thr_sw_3",
+            "--keys",
+            "L",
+            "--ed-action",
+            "LandingGearToggle"
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn parses_native_binding_flags() {
+        assert!(Cli::try_parse_from([
+            "x56",
+            "buttons",
+            "bind",
+            "-f",
+            "p.toml",
+            "-m",
+            "m1",
+            "-b",
+            "stick_btn_a",
+            "--native",
+            "--ed-action",
+            "PrimaryFire"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "buttons",
+            "bind",
+            "-f",
+            "p.toml",
+            "-m",
+            "m1",
+            "-b",
+            "stick_btn_a",
+            "--native",
+            "--game",
+            "dcs",
+            "--game-action",
+            "iCommandPlaneFire"
+        ])
+        .is_ok());
+        // `--native` y `--keyboard` son mutuamente excluyentes (validado por clap).
+        assert!(Cli::try_parse_from([
+            "x56",
+            "buttons",
+            "bind",
+            "-f",
+            "p.toml",
+            "-m",
+            "m1",
+            "-b",
+            "stick_btn_a",
+            "--native",
+            "--keyboard"
+        ])
+        .is_err());
+        // `--native` y `--keys` también son mutuamente excluyentes en clap.
+        assert!(Cli::try_parse_from([
+            "x56",
+            "buttons",
+            "bind",
+            "-f",
+            "p.toml",
+            "-m",
+            "m1",
+            "-b",
+            "stick_btn_a",
+            "--native",
+            "--keys",
+            "Ctrl+G"
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn parses_game_subcommands() {
+        assert!(Cli::try_parse_from(["x56", "game", "list", "--json"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["x56", "game", "detect", "--game", "elite", "--json"]).is_ok()
+        );
+        assert!(Cli::try_parse_from([
+            "x56",
+            "game",
+            "audit",
+            "--game",
+            "dcs",
+            "--profile",
+            "p.toml",
+            "--file",
+            "f16.diff.lua",
+            "--sub-target",
+            "FA-18C_hornet"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "game",
+            "import",
+            "--game",
+            "elite_dangerous",
+            "--profile",
+            "p.toml",
+            "--link-only",
+            "--sub-target",
+            "Cessna_172",
+            "--dry-run"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "game",
+            "import",
+            "--game",
+            "elite_dangerous",
+            "--profile",
+            "p.toml",
+            "--link-only",
+            "--mode",
+            "m1"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "game",
+            "export",
+            "--game",
+            "elite",
+            "--profile",
+            "p.toml",
+            "--install",
+            "--activate",
+            "--dry-run"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "game",
+            "export",
+            "--game",
+            "elite",
+            "--profile",
+            "p.toml",
+            "--dir",
+            "/tmp/ed",
+            "--activate"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "game",
+            "export",
+            "--game",
+            "elite",
+            "--profile",
+            "p.toml",
+            "--output",
+            "out.binds",
+            "--install"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "game",
+            "export",
+            "--game",
+            "elite",
+            "--profile",
+            "p.toml",
+            "--output",
+            "out.binds",
+            "--dir",
+            "/tmp/ed"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "game",
+            "export",
+            "--game",
+            "elite",
+            "--profile",
+            "p.toml",
+            "--activate"
+        ])
+        .is_err());
+    }
+
+    #[test]
     fn bind_validates_and_assigns() {
         let mut p = FullProfile::new("t");
-        let d = apply_bind(&mut p, ModeSlot::S1, "thr_sld", vec!["G".into()], None).unwrap();
+        let d = apply_bind(
+            &mut p,
+            ModeSlot::S1,
+            "thr_sld",
+            Some(vec!["G".into()]),
+            None,
+            vec!["LandingGearToggle".into()],
+            false,
+        )
+        .unwrap();
         assert_eq!(d.id, "thr_sld");
         let cell = p
             .programming
@@ -1160,10 +3196,419 @@ mod tests {
             .unwrap();
         assert_eq!(cell.name, d.label);
         assert_eq!(cell.keys, ["G"]);
+        assert_eq!(
+            cell.actions_for_game(GameId::EliteDangerous.slug()),
+            ["LandingGearToggle"]
+        );
 
-        assert!(apply_bind(&mut p, ModeSlot::M1, "nope", vec!["A".into()], None).is_err());
-        assert!(apply_bind(&mut p, ModeSlot::M1, "thr_sld", vec![], None).is_err());
+        assert!(apply_bind(
+            &mut p,
+            ModeSlot::M1,
+            "nope",
+            Some(vec!["A".into()]),
+            None,
+            vec![],
+            false
+        )
+        .is_err());
+        assert!(apply_bind(&mut p, ModeSlot::M1, "thr_sld", None, None, vec![], false).is_err());
+        assert!(apply_bind(
+            &mut p,
+            ModeSlot::M1,
+            "thr_sld",
+            Some(vec![]),
+            None,
+            vec![],
+            false
+        )
+        .is_err());
         assert_eq!(p.programming.unwrap().total_assigned_count(), 1);
+    }
+
+    #[test]
+    fn native_bind_sets_joystick_without_keys() {
+        let mut p = FullProfile::new("t");
+        let d = apply_bind(
+            &mut p,
+            ModeSlot::M1,
+            "stick_btn_a",
+            None,
+            None,
+            vec!["PrimaryFire".into()],
+            true,
+        )
+        .unwrap();
+        assert_eq!(d.id, "stick_btn_a");
+
+        let prog = p.programming.as_ref().unwrap();
+        let cell = prog.get_cell(ModeSlot::M1, "stick_btn_a").unwrap();
+        assert!(cell.keys.is_empty());
+        assert!(cell.steps.is_empty());
+        assert_eq!(
+            cell.actions_for_game(GameId::EliteDangerous.slug()),
+            ["PrimaryFire"]
+        );
+        assert_eq!(prog.binding_mode_for("stick_btn_a"), BindingMode::Joystick);
+        assert!(prog.is_native_button("stick_btn_a"));
+        assert_eq!(prog.total_configured_count(), 1);
+    }
+
+    #[test]
+    fn native_bind_rejects_keys_and_missing_actions() {
+        let mut p = FullProfile::new("t");
+        // `--native` no admite `--keys` con contenido.
+        let err = apply_bind(
+            &mut p,
+            ModeSlot::M1,
+            "stick_btn_a",
+            Some(vec!["G".into()]),
+            None,
+            vec!["PrimaryFire".into()],
+            true,
+        )
+        .unwrap_err();
+        assert!(err.contains("--native con --keys"));
+        // `--native` exige al menos una acción vinculada cuando no hay previas.
+        let err_missing = apply_bind(
+            &mut p,
+            ModeSlot::M1,
+            "stick_btn_a",
+            None,
+            None,
+            vec![],
+            true,
+        )
+        .unwrap_err();
+        assert!(err_missing.contains("PrimaryFire"));
+        assert!(!err_missing.contains("FirePrimary"));
+        // Ningún intento fallido debe dejar el perfil a medias.
+        assert!(p
+            .programming
+            .as_ref()
+            .is_none_or(|prog| { prog.get_cell(ModeSlot::M1, "stick_btn_a").is_none() }));
+    }
+
+    #[test]
+    fn native_bind_divergent_actions_are_not_saved() {
+        let mut p = FullProfile::new("t");
+        apply_bind(
+            &mut p,
+            ModeSlot::M1,
+            "stick_btn_a",
+            None,
+            None,
+            vec!["PrimaryFire".into()],
+            true,
+        )
+        .unwrap();
+        let err = apply_bind(
+            &mut p,
+            ModeSlot::M2,
+            "stick_btn_a",
+            None,
+            None,
+            vec!["SecondaryFire".into()],
+            true,
+        )
+        .unwrap_err();
+        assert!(err.contains("divergent"));
+        assert!(p
+            .programming
+            .as_ref()
+            .unwrap()
+            .get_cell(ModeSlot::M2, "stick_btn_a")
+            .is_none());
+    }
+
+    #[test]
+    fn rebind_preserves_existing_ed_actions() {
+        let mut p = FullProfile::new("t");
+        apply_bind(
+            &mut p,
+            ModeSlot::M1,
+            "stick_btn_a",
+            None,
+            None,
+            vec!["PrimaryFire".into()],
+            true,
+        )
+        .unwrap();
+        // Volver a teclado sin repetir `--ed-action` conserva la acción vinculada.
+        apply_bind(
+            &mut p,
+            ModeSlot::M1,
+            "stick_btn_a",
+            Some(vec!["G".into()]),
+            None,
+            vec![],
+            false,
+        )
+        .unwrap();
+        let prog = p.programming.as_ref().unwrap();
+        let cell = prog.get_cell(ModeSlot::M1, "stick_btn_a").unwrap();
+        assert_eq!(cell.keys, ["G"]);
+        assert_eq!(
+            cell.actions_for_game(GameId::EliteDangerous.slug()),
+            ["PrimaryFire"]
+        );
+        assert_eq!(prog.binding_mode_for("stick_btn_a"), BindingMode::Keyboard);
+    }
+
+    #[test]
+    fn native_bind_reuses_existing_actions_and_clears_stale_keys_across_modes() {
+        let mut p = FullProfile::new("t");
+        apply_bind(
+            &mut p,
+            ModeSlot::M1,
+            "stick_btn_a",
+            Some(vec!["G".into()]),
+            None,
+            vec!["PrimaryFire".into()],
+            false,
+        )
+        .unwrap();
+        apply_bind(
+            &mut p,
+            ModeSlot::M2,
+            "stick_btn_a",
+            Some(vec!["H".into()]),
+            None,
+            vec![],
+            false,
+        )
+        .unwrap();
+
+        // Pasar a `--native` sin repetir `--ed-action` reutiliza `PrimaryFire` existente
+        // y limpia teclas residuales en M1 y M2.
+        apply_bind(
+            &mut p,
+            ModeSlot::M1,
+            "stick_btn_a",
+            None,
+            None,
+            vec![],
+            true,
+        )
+        .unwrap();
+
+        let prog = p.programming.as_ref().unwrap();
+        assert!(prog.is_native_button("stick_btn_a"));
+        let c1 = prog.get_cell(ModeSlot::M1, "stick_btn_a").unwrap();
+        assert!(c1.keys.is_empty());
+        assert_eq!(
+            c1.actions_for_game(GameId::EliteDangerous.slug()),
+            ["PrimaryFire"]
+        );
+        assert!(prog.get_cell(ModeSlot::M2, "stick_btn_a").is_none());
+    }
+
+    #[test]
+    fn bind_for_game_preserves_macro_steps_and_other_game_actions() {
+        use x56_core::{CommandCell, MacroStep};
+
+        let mut p = FullProfile::new("t");
+        let mut prog = ProgrammingProfile::default();
+        let mut cell = CommandCell {
+            button_id: "thr_rty_g_push".to_string(),
+            name: "Macro Inicial".to_string(),
+            keys: Vec::new(),
+            ed_actions: Vec::new(),
+            steps: vec![
+                MacroStep {
+                    keys: vec!["1".into()],
+                    delay_ms: 0,
+                },
+                MacroStep {
+                    keys: vec!["E".into()],
+                    delay_ms: 50,
+                },
+            ],
+            game_actions: Default::default(),
+        };
+        cell.set_actions_for_game(GameId::DcsWorld.slug(), vec!["iCommandPlaneFire".into()]);
+        prog.set_cell(ModeSlot::M1, cell);
+        p.programming = Some(prog);
+
+        apply_bind_for_game(
+            &mut p,
+            ModeSlot::M1,
+            "thr_rty_g_push",
+            None,
+            None,
+            GameId::StarCitizen,
+            vec!["v_attack1".into()],
+            vec![],
+            false,
+        )
+        .unwrap();
+
+        let updated = p
+            .programming
+            .as_ref()
+            .unwrap()
+            .get_cell(ModeSlot::M1, "thr_rty_g_push")
+            .unwrap();
+        assert_eq!(updated.steps.len(), 2);
+        assert_eq!(
+            updated.actions_for_game(GameId::DcsWorld.slug()),
+            ["iCommandPlaneFire"]
+        );
+        assert_eq!(
+            updated.actions_for_game(GameId::StarCitizen.slug()),
+            ["v_attack1"]
+        );
+    }
+
+    #[test]
+    fn import_metadata_and_dry_run_do_not_mutate_disk() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        let binds_path = root.join("examples/X56DeckComplete.4.2.binds");
+        let temp_dir = unique_dry_run_dir();
+        let src_profile = temp_dir.join("src_profile.toml");
+        let dry_out_profile = temp_dir.join("dry_import.toml");
+        let saved_elite_profile = temp_dir.join("saved_elite.toml");
+        let saved_game_profile = temp_dir.join("saved_game.toml");
+        let dry_export_file = temp_dir.join("dry_export.4.2.binds");
+
+        let mut base = FullProfile::new("Base");
+        apply_bind(
+            &mut base,
+            ModeSlot::M1,
+            "thr_sw_3",
+            Some(vec!["L".into()]),
+            None,
+            vec![],
+            false,
+        )
+        .unwrap();
+        base.save_to_file(&src_profile).unwrap();
+
+        // `--dry-run` en import no crea el archivo destino.
+        assert_eq!(
+            handle_elite_import(
+                &src_profile,
+                Some(&binds_path),
+                Some(&dry_out_profile),
+                None,
+                true,
+                false,
+                false,
+                true,
+                true,
+            ),
+            ExitCode::SUCCESS
+        );
+        assert!(!dry_out_profile.exists());
+
+        assert_eq!(
+            handle_game_import(
+                "elite",
+                &src_profile,
+                Some(&binds_path),
+                Some(&dry_out_profile),
+                None,
+                true,
+                false,
+                false,
+                None,
+                true,
+                true,
+            ),
+            ExitCode::SUCCESS
+        );
+        assert!(!dry_out_profile.exists());
+
+        // Importación real alinea `target_game = Some("elite_dangerous")`.
+        assert_eq!(
+            handle_elite_import(
+                &src_profile,
+                Some(&binds_path),
+                Some(&saved_elite_profile),
+                None,
+                true,
+                false,
+                false,
+                false,
+                true,
+            ),
+            ExitCode::SUCCESS
+        );
+        let elite_loaded = FullProfile::load_from_file(&saved_elite_profile).unwrap();
+        assert_eq!(elite_loaded.target_game.as_deref(), Some("elite_dangerous"));
+
+        assert_eq!(
+            handle_game_import(
+                "elite",
+                &src_profile,
+                Some(&binds_path),
+                Some(&saved_game_profile),
+                None,
+                true,
+                false,
+                false,
+                None,
+                false,
+                true,
+            ),
+            ExitCode::SUCCESS
+        );
+        let game_loaded = FullProfile::load_from_file(&saved_game_profile).unwrap();
+        assert_eq!(game_loaded.target_game.as_deref(), Some("elite_dangerous"));
+
+        // `--dry-run` en export no escribe en disco.
+        assert_eq!(
+            handle_elite_export(
+                &saved_elite_profile,
+                Some(&binds_path),
+                Some(&dry_export_file),
+                false,
+                None,
+                Some("DryPreset".into()),
+                None,
+                false,
+                false,
+                false,
+                true,
+                true,
+            ),
+            ExitCode::SUCCESS
+        );
+        assert!(!dry_export_file.exists());
+
+        assert_eq!(
+            handle_game_export(
+                "elite",
+                &saved_game_profile,
+                Some(&binds_path),
+                Some(&dry_export_file),
+                false,
+                None,
+                Some("DryPreset".into()),
+                None,
+                None,
+                false,
+                false,
+                false,
+                true,
+                true,
+            ),
+            ExitCode::SUCCESS
+        );
+        assert!(!dry_export_file.exists());
+
+        // Errores en modo `--json` retornan ExitCode::FAILURE limpiamente.
+        assert_eq!(
+            handle_game_audit("unknown_sim", &saved_game_profile, None, None, true,),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            handle_elite_audit(&temp_dir.join("missing.toml"), None, true),
+            ExitCode::FAILURE
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

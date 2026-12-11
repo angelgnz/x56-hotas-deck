@@ -1,0 +1,33 @@
+I
+1005 Version
+G <NONE> sim/flight_controls/landing_gear_toggle
+B <NONE> sim/flight_controls/brakes_toggle_regular
+V <NONE> sim/flight_controls/brakes_toggle_max
+F <NONE> sim/flight_controls/flaps_down
+R SHIFT sim/flight_controls/flaps_up
+T <NONE> sim/flight_controls/speed_brakes_toggle
+SPACE SHIFT sim/weapons/fire_guns
+L CTRL+SHIFT sim/lights/landing_lights_toggle
+N <NONE> sim/lights/nav_lights_toggle
+I <NONE> sim/lights/panel_lights_toggle
+S <NONE> sim/engines/engage_starters
+E CTRL sim/engines/TOGA_power
+F1 <NONE> sim/engines/throttle_down
+F2 <NONE> sim/engines/throttle_up
+A <NONE> sim/autopilot/servos_toggle
+H <NONE> sim/autopilot/heading
+J <NONE> sim/autopilot/altitude_hold
+K <NONE> sim/autopilot/airspeed_hold
+W <NONE> sim/view/forward_with_panel
+C <NONE> sim/view/chase
+M <NONE> sim/map/show_current
+P <NONE> sim/operation/pause_toggle
+BACK <NONE> sim/operation/reset_flight
+UP <NONE> sim/flight_controls/pitch_trim_down
+DOWN <NONE> sim/flight_controls/pitch_trim_up
+LEFT <NONE> sim/flight_controls/aileron_trim_left
+RIGHT <NONE> sim/flight_controls/aileron_trim_right
+_joy_BUTN_use0 sim/weapons/fire_guns
+_joy_BUTN_use1 sim/weapons/fire_missiles
+_joy_BUTN_use2 sim/none/none
+# Joystick bindings belong in X-Plane Joystick Settings.prf (160-button stride per device: _joy_BUTN_use<device*160+btn>).

@@ -105,6 +105,9 @@ pub struct FullProfile {
     /// Descripción o notas del usuario.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Simulador objetivo asociado a este perfil (ej: `"elite_dangerous"`, `"star_citizen"`, `"dcs"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_game: Option<String>,
     /// Perfil para la palanca (Stick).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stick: Option<DeviceProfile>,
@@ -123,6 +126,7 @@ impl FullProfile {
             version: 1,
             name: name.into(),
             description: None,
+            target_game: None,
             stick: None,
             throttle: None,
             programming: None,
