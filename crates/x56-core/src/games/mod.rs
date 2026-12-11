@@ -362,6 +362,21 @@ pub struct GameExportReport {
     pub native_actions_updated: Vec<String>,
 }
 
+/// Entrada del catálogo de acciones nativas expuestas por un simulador.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionItem {
+    pub id: String,
+    pub label: String,
+    pub category: Option<String>,
+}
+
+/// Catálogo determinista de acciones nativas soportadas por un simulador.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionCatalog {
+    pub game: GameId,
+    pub actions: Vec<ActionItem>,
+}
+
 /// Contrato común que implementa cada adaptador de simulador.
 pub trait GameAdapter: Send + Sync {
     fn descriptor(&self) -> GameDescriptor;
@@ -423,6 +438,11 @@ pub trait GameAdapter: Send + Sync {
     ) -> Result<GameAuditReport, GameError> {
         let _ = sub_target;
         self.audit(profile, file_path)
+    }
+
+    /// Devuelve el catálogo integrado de acciones nativas del simulador (sin I/O de disco).
+    fn action_catalog(&self) -> Result<ActionCatalog, GameError> {
+        Err(GameError::NotImplemented(self.descriptor().id))
     }
 }
 
@@ -526,6 +546,11 @@ pub fn adapter_for(game: GameId) -> Box<dyn GameAdapter> {
         GameId::Il2Sturmovik => Box::new(Il2Adapter),
         GameId::XPlane => Box::new(XPlaneAdapter),
     }
+}
+
+/// Devuelve el catálogo integrado de acciones nativas para el simulador indicado.
+pub fn action_catalog_for(game: GameId) -> Result<ActionCatalog, GameError> {
+    adapter_for(game).action_catalog()
 }
 
 #[cfg(test)]
@@ -720,5 +745,32 @@ ed_actions = ["LandingGearToggle"]
             dcs.inject(&prof, None, None, &GameExportOptions::default()),
             Err(GameError::NotImplemented(GameId::DcsWorld))
         ));
+    }
+
+    #[test]
+    fn action_catalog_for_returns_catalog_for_ed_and_sc_and_not_implemented_for_others() {
+        let ed = action_catalog_for(GameId::EliteDangerous).expect("ED catalog");
+        assert_eq!(ed.game, GameId::EliteDangerous);
+        assert!(!ed.actions.is_empty());
+
+        let sc = action_catalog_for(GameId::StarCitizen).expect("SC catalog");
+        assert_eq!(sc.game, GameId::StarCitizen);
+        assert!(!sc.actions.is_empty());
+
+        let unimplemented = [
+            GameId::Msfs,
+            GameId::FlightGear,
+            GameId::DcsWorld,
+            GameId::WarThunder,
+            GameId::Il2Sturmovik,
+            GameId::XPlane,
+        ];
+        for game in unimplemented {
+            let err = action_catalog_for(game).expect_err("expected NotImplemented");
+            assert!(
+                matches!(err, GameError::NotImplemented(g) if g == game),
+                "unexpected error for {game:?}: {err}"
+            );
+        }
     }
 }

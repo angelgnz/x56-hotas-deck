@@ -729,7 +729,6 @@ hwtest-last-button = Last button: { $name } ({ $id })
 hwtest-last-button-none = Last button: None — press any control to verify
 
 # Elite Dangerous (.binds) Integration & Cell Actions
-prog-editor-ed-actions-hint = LandingGearToggle, ...
 
 elite-refresh = Refresh
 elite-preset-active-tag = [active]
@@ -750,6 +749,17 @@ elite-status-audit-issues = Audit found issues ({ $conflicts } conflicts, { $mis
 prog-editor-game-actions = { $code }:
 prog-editor-game-actions-hint = { $code } action(s), comma-separated
 prog-editor-game-badge = { $code }: { $actions }
+prog-sim-selector-tooltip = Switch the active profile simulator and the game actions shown
+prog-sim-manual-tag = manual entry
+prog-actions-catalog-pending = Action catalog pending for this simulator; enter comma-separated actions manually
+prog-actions-remove-tooltip = Remove action
+prog-actions-select = Select actions…
+prog-actions-select-count = Actions ({ $count })…
+prog-actions-search-hint = Search action or category…
+prog-actions-no-matches = No matching actions in catalog
+prog-actions-custom-label = Custom action
+prog-actions-custom-hint = Custom action name
+prog-actions-custom-add = Add
 
 sim-master-title = Simulators
 sim-group-detected = Detected on system

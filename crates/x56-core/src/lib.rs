@@ -52,12 +52,12 @@ pub use games::star_citizen::{
 pub use games::war_thunder::WarThunderAdapter;
 pub use games::xplane::XPlaneAdapter;
 pub use games::{
-    adapter_for, all_game_descriptors, ActionMismatch as GameActionMismatch,
-    CellActionLink as GameCellActionLink, GameAdapter, GameAuditReport, GameBindingFile,
-    GameCapabilities, GameDescriptor, GameError, GameExportOptions, GameExportReport, GameId,
-    GameImportOptions, GameImportReport, GameInstallation,
-    Interface0Conflict as GameInterface0Conflict, MissingKeyIssue as GameMissingKeyIssue,
-    NativeHoldInfo as GameNativeHoldInfo,
+    action_catalog_for, adapter_for, all_game_descriptors, ActionCatalog, ActionItem,
+    ActionMismatch as GameActionMismatch, CellActionLink as GameCellActionLink, GameAdapter,
+    GameAuditReport, GameBindingFile, GameCapabilities, GameDescriptor, GameError,
+    GameExportOptions, GameExportReport, GameId, GameImportOptions, GameImportReport,
+    GameInstallation, Interface0Conflict as GameInterface0Conflict,
+    MissingKeyIssue as GameMissingKeyIssue, NativeHoldInfo as GameNativeHoldInfo,
 };
 pub use i18n::Language;
 pub use profile::{

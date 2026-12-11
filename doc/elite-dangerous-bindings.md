@@ -2,6 +2,7 @@
 
 Esta guía documenta la configuración sincronizada entre:
 - **Perfil de hardware y `uinput`:** [elite_dangerous_profile.toml](file:///home/angel/Develop/x56linux/examples/elite_dangerous_profile.toml)
+- **Perfil alterno híbrido nativo:** [elite_dangerous_native_hybrid.toml](file:///home/angel/Develop/x56linux/examples/elite_dangerous_native_hybrid.toml)
 - **Preset de controles del juego (Odyssey 4.2):** [X56DeckComplete.4.2.binds](file:///home/angel/Develop/x56linux/examples/X56DeckComplete.4.2.binds)
 
 El diseño evita cualquier conflicto de doble pulsación entre la **Interfaz 0** (DirectInput/evdev nativo hacia Elite Dangerous) y el router **`uinput`** de `x56-deck`:
@@ -158,3 +159,31 @@ Los subcomandos `x56 elite detect|audit|import|export` se mantienen como atajo d
 
 - **Sección dedicada `Simuladores` (barra lateral):** gestor *Master-Detail* multi-simulador desde el que puedes vincular el perfil actual a Elite Dangerous (`target_game = "elite_dangerous"`), detectar carpetas `Options/Bindings`, seleccionar plantilla o archivo `.binds`, ejecutar auditorías, importar/vincular acciones hacia `game_actions` y exportar o inyectar el `.binds` en Proton (con respaldo `.bak` y activación de `StartPreset.4.start`).
 - **Editor en `Botones y Mapeo`:** cada celda permite alternar el enlace entre **Teclado** (`uinput`) y **Joystick nativo** (`BindingMode::Joystick`, identificado con el distintivo **`JOY`** en la tarjeta para que el botón quede libre en `uinput` y opere directo por Interfaz 0), además de editar las acciones vinculadas en el campo dinámico **`{ $code }:`** (`ED:` cuando Elite Dangerous está activo, o el código del simulador correspondiente).
+
+---
+
+## 5. Perfil híbrido nativo (`elite_dangerous_native_hybrid.toml`)
+
+Alternativa al perfil completo que maximiza el uso de **Interfaz 0** y deja solo las funciones dependientes del selector físico en `uinput`:
+
+- **25 botones nativos** (`BindingMode::Joystick`, sin teclas): fuego primario/secundario, boost, blanco al frente, vista libre, PIPs, navegación UI, 0% de empuje, reversa, grupos de fuego, centrar vista, modo HUD, supercrucero, tren, colector, luces/faros, visión nocturna y anclajes.
+- **26 botones por modo** (`M1`/`M2`/`S1` con teclas y `uinput`): paneles, subsistemas, FA-off/SRV, distribuidor/FSS/SLF, macros PIP, mapas, combate/exploración y secuencias.
+- El selector de simulador global de la GUI cambia el juego activo; en este perfil el destino es `elite_dangerous`.
+
+Exportación y validación:
+
+```bash
+x56 game export --game elite \
+  --profile examples/elite_dangerous_native_hybrid.toml \
+  --template examples/X56DeckComplete.4.2.binds \
+  --output X56DeckNativeHybrid.4.2.binds \
+  --preset-name X56DeckNativeHybrid --layout es-ES
+
+x56 game audit --game elite \
+  --profile examples/elite_dangerous_native_hybrid.toml \
+  --file X56DeckNativeHybrid.4.2.binds
+```
+
+La exportación limpia primero los enlaces `SaitekX56Joystick`/`SaitekX56Throttle` antiguos de cada botón nativo y después escribe las acciones del perfil. Así se evita que la plantilla conserve acciones obsoletas (por ejemplo, `HeadlightsBuggyButton` en el mismo botón que el tren de aterrizaje).
+
+> **Matices:** el binding nativo es global por botón, por lo que `thr_sld` queda como anclajes (pierde minería/torreta en `M2`) y `thr_sw_2` como supercrucero (pierde salir de FSS en `M2`). Las macros PIP y de escape siguen enviando teclas por `uinput` y dependen de los bindings de teclado de Elite Dangerous.

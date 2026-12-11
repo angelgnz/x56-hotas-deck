@@ -11,7 +11,7 @@ use x56_core::i18n::{self, Language};
 use x56_core::t;
 use x56_core::{
     ButtonMonitor, CheckStatus, DeviceKind, DeviceProfile, FullProfile, GameId, ModeSlot,
-    ProfileManager, SessionConfig, TargetDevice, X56Device,
+    ProfileManager, ProgrammingProfile, SessionConfig, TargetDevice, X56Device,
 };
 
 use crate::curve_math::LiveInputPoller;
@@ -363,7 +363,7 @@ impl X56App {
                 self.simulators_tab
                     .sync_from_target_game(prof.target_game.as_deref());
                 self.simulators_tab.invalidate_audit_cache();
-                self.programming_tab.active_game = resolved_game;
+                self.programming_tab.set_active_game(resolved_game);
                 self.sync_tray_state();
 
                 if let Some(ref stick_prof) = prof.stick {
@@ -407,7 +407,10 @@ impl X56App {
                     self.programming_tab
                         .load_programming_profile(prog.clone(), &self.button_monitor);
                 } else {
-                    self.programming_tab.reset_editing_state();
+                    self.programming_tab.load_programming_profile(
+                        ProgrammingProfile::default(),
+                        &self.button_monitor,
+                    );
                 }
                 let fallback_stick = prof.stick.as_ref().and_then(|s| s.rgb.clone());
                 let fallback_throttle = prof.throttle.as_ref().and_then(|t| t.rgb.clone());
@@ -1544,7 +1547,7 @@ impl X56App {
             SimulatorsAction::ProfileUpdated { profile, message } => {
                 if let Some(slug) = profile.target_game.clone() {
                     if let Some(game) = GameId::from_slug(&slug) {
-                        self.programming_tab.active_game = game;
+                        self.programming_tab.set_active_game(game);
                     }
                     self.active_target_game = Some(slug);
                 }
@@ -1557,7 +1560,7 @@ impl X56App {
             }
             SimulatorsAction::TargetGameChanged { game, message } => {
                 self.active_target_game = Some(game.slug().to_string());
-                self.programming_tab.active_game = game;
+                self.programming_tab.set_active_game(game);
                 self.programming_tab.reset_editing_state();
                 self.profile_dirty = true;
                 self.top_banner_message = Some((message, false));
@@ -1698,6 +1701,16 @@ impl eframe::App for X56App {
                 ActiveSubsystem::Mapping => {
                     self.programming_tab
                         .ui(ui, &self.button_monitor, &self.poller);
+                    if let Some(new_game) = self.programming_tab.take_requested_game_change() {
+                        self.active_target_game = Some(new_game.slug().to_string());
+                        self.simulators_tab
+                            .sync_from_target_game(self.active_target_game.as_deref());
+                        self.profile_dirty = true;
+                        self.top_banner_message = Some((
+                            t!("sim-status-target-updated", "name" => new_game.display_name()),
+                            false,
+                        ));
+                    }
                     if self.programming_tab.take_profile_mutated() {
                         self.simulators_tab.invalidate_audit_cache();
                         self.profile_dirty = true;
