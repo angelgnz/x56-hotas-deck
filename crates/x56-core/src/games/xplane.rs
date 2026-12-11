@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 
 use x56_hid::DeviceKind;
 
-use crate::buttons::{catalog_for_device, CommandCell, ModeSlot};
+use crate::buttons::{catalog_for_device, BindingMode, CommandCell, ModeSlot};
 use crate::profile::FullProfile;
 
 use super::common::{
-    backup_file_if_exists, dedup_canonical_dirs, sanitize_file_stem, steam_common_game_dirs,
+    atomic_write_file, backup_file_if_exists, dedup_canonical_dirs, detect_x56_device_kind,
+    sanitize_file_stem, steam_common_game_dirs,
 };
 use super::elite::ImportMode;
 use super::{
@@ -38,24 +39,62 @@ const XPLANE_NONE_CMD: &str = "sim/none/none";
 // Autodetección Linux Nativo / Steam
 // ---------------------------------------------------------------------------
 
+fn parse_xplane_install_list(content: &str) -> Vec<PathBuf> {
+    content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| PathBuf::from(l).join("Output/preferences"))
+        .collect()
+}
+
 /// Detecta carpetas `Output/preferences` de X-Plane 11/12 en Linux nativo y Steam.
 pub fn detect_xplane_installations() -> Vec<GameInstallation> {
+    let env_dir = std::env::var("X56_XPLANE_DIR").ok();
+    let home = std::env::var("HOME").ok().map(PathBuf::from);
+    let steam_12 = steam_common_game_dirs("X-Plane 12");
+    let steam_11 = steam_common_game_dirs("X-Plane 11");
+    detect_xplane_installations_from(env_dir.as_deref(), home.as_deref(), &steam_12, &steam_11)
+}
+
+fn detect_xplane_installations_from(
+    x56_xplane_dir: Option<&str>,
+    home: Option<&Path>,
+    steam_12: &[PathBuf],
+    steam_11: &[PathBuf],
+) -> Vec<GameInstallation> {
     let mut candidates: Vec<(PathBuf, String)> = Vec::new();
 
-    if let Ok(env_dir) = std::env::var("X56_XPLANE_DIR") {
+    if let Some(env_dir) = x56_xplane_dir {
         let trimmed = env_dir.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
             let sub = p.join("Output/preferences");
             if sub.is_dir() {
                 candidates.push((sub, "Custom".to_string()));
+            } else {
+                candidates.push((p, "Custom".to_string()));
             }
-            candidates.push((p, "Custom".to_string()));
         }
     }
 
-    if let Ok(home) = std::env::var("HOME") {
-        let h = PathBuf::from(home);
+    if let Some(h) = home {
+        for (file, tag) in [
+            (
+                ".x-plane/x-plane_install_12.txt",
+                "Linux Nativo (X-Plane 12)",
+            ),
+            (
+                ".x-plane/x-plane_install_11.txt",
+                "Linux Nativo (X-Plane 11)",
+            ),
+        ] {
+            if let Ok(content) = fs::read_to_string(h.join(file)) {
+                for prefs in parse_xplane_install_list(&content) {
+                    candidates.push((prefs, tag.to_string()));
+                }
+            }
+        }
         candidates.push((
             h.join("X-Plane 12/Output/preferences"),
             "Linux Nativo (X-Plane 12)".to_string(),
@@ -66,13 +105,13 @@ pub fn detect_xplane_installations() -> Vec<GameInstallation> {
         ));
     }
 
-    for steam_dir in steam_common_game_dirs("X-Plane 12") {
+    for steam_dir in steam_12 {
         candidates.push((
             steam_dir.join("Output/preferences"),
             "Steam (X-Plane 12)".to_string(),
         ));
     }
-    for steam_dir in steam_common_game_dirs("X-Plane 11") {
+    for steam_dir in steam_11 {
         candidates.push((
             steam_dir.join("Output/preferences"),
             "Steam (X-Plane 11)".to_string(),
@@ -86,6 +125,47 @@ pub fn detect_xplane_installations() -> Vec<GameInstallation> {
         }
     }
     installations
+}
+
+fn sanitize_xplane_sub_target(name: &str, fallback: &str) -> String {
+    let mut cleaned: String = name
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | '\0' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", "_");
+    }
+    let cleaned = cleaned.trim_matches('.').trim().to_string();
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    if s.len() >= suffix.len() {
+        let split_at = s.len() - suffix.len();
+        if s.is_char_boundary(split_at) && s[split_at..].eq_ignore_ascii_case(suffix) {
+            return Some(&s[..split_at]);
+        }
+    }
+    None
+}
+
+fn extract_xplane_sub_target_name(stem: &str) -> String {
+    if let Some(base) = strip_suffix_ci(stem, " - Keys") {
+        return base.to_string();
+    }
+    if let Some(base) = strip_suffix_ci(stem, " - Joysticks") {
+        return base.to_string();
+    }
+    stem.to_string()
 }
 
 /// Inspecciona una carpeta `Output/preferences` de X-Plane 11/12.
@@ -146,7 +226,8 @@ pub fn inspect_xplane_dir(dir: &Path, runtime_tag: &str) -> Result<GameInstallat
                     .and_then(|s| s.to_str())
                     .unwrap_or(&file_name)
                     .to_string();
-                sub_targets.push(stem.clone());
+                let sub_name = extract_xplane_sub_target_name(&stem);
+                sub_targets.push(sub_name);
                 profile_files.push(GameBindingFile {
                     path,
                     file_name,
@@ -394,7 +475,7 @@ pub fn xplane_key_to_x56_key(xp_key: &str) -> Option<&'static str> {
         "." | "PERIOD" => ".",
         "/" | "SLASH" => "/",
         "NUMPAD-*" | "MULTIPLY" => "KPAsterisk",
-        "ALT" | "MENU" | "LALT" | "RALT" => "LAlt",
+        "ALT" | "MENU" | "LALT" | "RALT" | "OPT" | "OPTION" => "LAlt",
         "SPACE" => "Space",
         "CAPSLOCK" => "CapsLock",
         "F1" => "F1",
@@ -480,7 +561,7 @@ fn parse_modifier_token_list(mod_tokens: &[&str]) -> Option<Vec<String>> {
             let canon = match up.as_str() {
                 "CTRL" | "CONTROL" | "LCTRL" | "RCTRL" => "CTRL",
                 "SHIFT" | "LSHIFT" | "RSHIFT" => "SHIFT",
-                "ALT" | "MENU" | "LALT" | "RALT" => "ALT",
+                "ALT" | "MENU" | "LALT" | "RALT" | "OPT" | "OPTION" => "ALT",
                 _ => return None,
             };
             mods.push(canon.to_string());
@@ -578,21 +659,25 @@ impl XPlaneKeyChord {
     }
 }
 
-/// Resuelve el índice `N` de `_joy_BUTN_use<N>` al `button_id` de `x56-core`.
+/// Número de botones reservados por dispositivo en el mapa `_joy_BUTN_use<N>` de X-Plane.
+pub const XPLANE_BUTTONS_PER_DEVICE: u16 = 160;
+
+/// Resuelve el índice `M` de `_joy_BUTN_use<M>` al `button_id` de `x56-core`.
 ///
-/// `0..=32` se mapea a Stick; `33..` se mapea a Throttle (o a Stick módulo 33 si `single_unit`).
-pub fn xplane_joy_button_to_button_id(btn_num: u16, single_unit: bool) -> Option<String> {
-    let (kind, idx) = if btn_num <= 32 {
-        (DeviceKind::Stick, btn_num as u8)
-    } else if single_unit {
-        (DeviceKind::Stick, (btn_num % 33) as u8)
-    } else {
-        (DeviceKind::Throttle, ((btn_num - 33) % 33) as u8)
-    };
+/// X-Plane reserva 160 botones por slot de dispositivo (`device_idx * 160 + btn_idx`);
+/// los slots que no pertenecen al X56 según `device_map` se ignoran por completo.
+pub fn xplane_joy_button_to_button_id(
+    btn_num: u16,
+    device_map: &BTreeMap<u16, DeviceKind>,
+) -> Option<String> {
+    let dev_idx = btn_num / XPLANE_BUTTONS_PER_DEVICE;
+    let btn_idx_u16 = btn_num % XPLANE_BUTTONS_PER_DEVICE;
+    let kind = *device_map.get(&dev_idx)?;
+    let btn_idx = u8::try_from(btn_idx_u16).ok()?;
 
     catalog_for_device(kind)
         .into_iter()
-        .find(|d| d.index == idx)
+        .find(|d| d.index == btn_idx)
         .map(|d| d.id)
 }
 
@@ -619,9 +704,18 @@ pub struct XPlaneJoyBinding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XPlanePrfDocument {
     pub raw_text: String,
-    pub single_unit: bool,
+    pub device_map: BTreeMap<u16, DeviceKind>,
     pub key_bindings: BTreeMap<String, Vec<XPlaneKeyBinding>>,
     pub joy_buttons: BTreeMap<u16, XPlaneJoyBinding>,
+}
+
+/// Par sincronizado de archivos `.prf` de X-Plane (`Keys` + `Joystick Settings`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XPlaneConfigSet {
+    pub keys: XPlanePrfDocument,
+    pub joysticks: Option<XPlanePrfDocument>,
+    pub preset_label: String,
+    pub is_sub_target: bool,
 }
 
 fn split_line_ending(line_with_nl: &str) -> (&str, &str) {
@@ -653,10 +747,40 @@ fn format_xplane_key_line(chord: &XPlaneKeyChord, command: &str, four_token: boo
 }
 
 type ParsedPrf = (
-    bool,
+    BTreeMap<u16, DeviceKind>,
     BTreeMap<String, Vec<XPlaneKeyBinding>>,
     BTreeMap<u16, XPlaneJoyBinding>,
 );
+
+fn detect_x56_from_xplane_descriptor(text: &str) -> Option<DeviceKind> {
+    if let Some(kind) = detect_x56_device_kind(text) {
+        return Some(kind);
+    }
+    let low = text.to_ascii_lowercase();
+    if low.contains("vid") || low.contains("pid") {
+        let normalized = text.replace("0x", "").replace("0X", "");
+        return detect_x56_device_kind(&normalized);
+    }
+    None
+}
+
+fn parse_joy_device_line(trimmed: &str) -> Option<(u16, &str, bool)> {
+    let (head, rest) = trimmed.split_once(char::is_whitespace)?;
+    let rest = rest.trim();
+    if let Some(num_str) = head.strip_prefix("_joy_unique_id") {
+        let idx = num_str.parse::<u16>().ok()?;
+        return Some((idx, rest, false));
+    }
+    if let Some(num_str) = head.strip_prefix("_joy_location") {
+        let idx = num_str.parse::<u16>().ok()?;
+        return Some((idx, rest, false));
+    }
+    if let Some(num_str) = head.strip_prefix("_joy_DEV") {
+        let idx = num_str.parse::<u16>().ok()?;
+        return Some((idx, rest, true));
+    }
+    None
+}
 
 fn parse_xplane_prf(text: &str) -> Result<ParsedPrf, GameError> {
     if text.trim().is_empty() {
@@ -665,8 +789,8 @@ fn parse_xplane_prf(text: &str) -> Result<ParsedPrf, GameError> {
 
     let mut key_bindings: BTreeMap<String, Vec<XPlaneKeyBinding>> = BTreeMap::new();
     let mut joy_buttons: BTreeMap<u16, XPlaneJoyBinding> = BTreeMap::new();
-    let mut has_dev0 = false;
-    let mut has_dev1 = false;
+    let mut primary_devices: BTreeMap<u16, DeviceKind> = BTreeMap::new();
+    let mut fallback_devices: BTreeMap<u16, DeviceKind> = BTreeMap::new();
 
     for (idx, raw_line) in text.lines().enumerate() {
         let trimmed = raw_line.trim();
@@ -677,20 +801,23 @@ fn parse_xplane_prf(text: &str) -> Result<ParsedPrf, GameError> {
             continue;
         }
 
+        if let Some((dev_idx, desc, is_fallback)) = parse_joy_device_line(trimmed) {
+            if let Some(kind) = detect_x56_from_xplane_descriptor(desc) {
+                if is_fallback {
+                    fallback_devices.entry(dev_idx).or_insert(kind);
+                } else {
+                    primary_devices.entry(dev_idx).or_insert(kind);
+                }
+            }
+            continue;
+        }
+
         let tokens: Vec<&str> = trimmed.split_whitespace().collect();
         if tokens.len() == 2 && tokens[1].eq_ignore_ascii_case("Version") {
             continue;
         }
 
         if let Some(first) = tokens.first() {
-            if first.starts_with("_joy_DEV0") {
-                has_dev0 = true;
-                continue;
-            }
-            if first.starts_with("_joy_DEV1") {
-                has_dev1 = true;
-                continue;
-            }
             if let Some(num_str) = first.strip_prefix("_joy_BUTN_use") {
                 if let Ok(btn_num) = num_str.parse::<u16>() {
                     if let Some(cmd) = tokens.get(1) {
@@ -745,16 +872,19 @@ fn parse_xplane_prf(text: &str) -> Result<ParsedPrf, GameError> {
         }
     }
 
-    let single_unit = has_dev0 && !has_dev1;
-    Ok((single_unit, key_bindings, joy_buttons))
+    let mut device_map = primary_devices;
+    for (dev_idx, kind) in fallback_devices {
+        device_map.entry(dev_idx).or_insert(kind);
+    }
+    Ok((device_map, key_bindings, joy_buttons))
 }
 
 impl XPlanePrfDocument {
     pub fn parse(text: &str) -> Result<Self, GameError> {
-        let (single_unit, key_bindings, joy_buttons) = parse_xplane_prf(text)?;
+        let (device_map, key_bindings, joy_buttons) = parse_xplane_prf(text)?;
         Ok(Self {
             raw_text: text.to_string(),
-            single_unit,
+            device_map,
             key_bindings,
             joy_buttons,
         })
@@ -778,8 +908,8 @@ impl XPlanePrfDocument {
     }
 
     fn resync(&mut self) -> Result<(), GameError> {
-        let (single_unit, key_bindings, joy_buttons) = parse_xplane_prf(&self.raw_text)?;
-        self.single_unit = single_unit;
+        let (device_map, key_bindings, joy_buttons) = parse_xplane_prf(&self.raw_text)?;
+        self.device_map = device_map;
         self.key_bindings = key_bindings;
         self.joy_buttons = joy_buttons;
         Ok(())
@@ -834,12 +964,17 @@ impl XPlanePrfDocument {
             }
         }
 
+        let nl = if self.raw_text.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
         if !self.raw_text.is_empty() && !self.raw_text.ends_with('\n') {
-            self.raw_text.push('\n');
+            self.raw_text.push_str(nl);
         }
         let new_line = format_xplane_key_line(chord, clean_cmd, false);
         self.raw_text.push_str(&new_line);
-        self.raw_text.push('\n');
+        self.raw_text.push_str(nl);
         self.resync()
     }
 
@@ -899,13 +1034,208 @@ fn describe_command_keyboard(bindings: &[XPlaneKeyBinding]) -> String {
     }
 }
 
+fn is_xplane_keys_filename(file_name: &str) -> bool {
+    file_name.eq_ignore_ascii_case("X-Plane Keys.prf")
+        || strip_suffix_ci(file_name, " - Keys.prf").is_some()
+}
+
+fn is_xplane_joysticks_filename(file_name: &str) -> bool {
+    file_name.eq_ignore_ascii_case("X-Plane Joystick Settings.prf")
+        || strip_suffix_ci(file_name, " - Joysticks.prf").is_some()
+}
+
+fn looks_like_joysticks_only_doc(doc: &XPlanePrfDocument) -> bool {
+    doc.key_bindings.is_empty() && (!doc.device_map.is_empty() || !doc.joy_buttons.is_empty())
+}
+
+impl XPlaneConfigSet {
+    pub fn from_single(doc: XPlanePrfDocument, preset_label: impl Into<String>) -> Self {
+        Self {
+            keys: doc,
+            joysticks: None,
+            preset_label: preset_label.into(),
+            is_sub_target: false,
+        }
+    }
+
+    pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, GameError> {
+        let path_ref = path.as_ref();
+        let file_name = path_ref
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("X-Plane Keys.prf");
+
+        if file_name.eq_ignore_ascii_case("X-Plane Keys.prf") {
+            let keys = XPlanePrfDocument::load_from_file(path_ref)?;
+            let joy_path = path_ref.with_file_name("X-Plane Joystick Settings.prf");
+            let joysticks = if joy_path.is_file() {
+                Some(XPlanePrfDocument::load_from_file(joy_path)?)
+            } else {
+                None
+            };
+            return Ok(Self {
+                keys,
+                joysticks,
+                preset_label: "X-Plane Keys.prf".to_string(),
+                is_sub_target: false,
+            });
+        }
+
+        if file_name.eq_ignore_ascii_case("X-Plane Joystick Settings.prf") {
+            let joysticks = XPlanePrfDocument::load_from_file(path_ref)?;
+            let keys_path = path_ref.with_file_name("X-Plane Keys.prf");
+            let (keys, preset_label) = if keys_path.is_file() {
+                (
+                    XPlanePrfDocument::load_from_file(keys_path)?,
+                    "X-Plane Keys.prf".to_string(),
+                )
+            } else {
+                (
+                    XPlanePrfDocument::builtin_template()?,
+                    "X-Plane Joystick Settings.prf".to_string(),
+                )
+            };
+            return Ok(Self {
+                keys,
+                joysticks: Some(joysticks),
+                preset_label,
+                is_sub_target: false,
+            });
+        }
+
+        if let Some(stem) = strip_suffix_ci(file_name, " - Keys.prf") {
+            let keys = XPlanePrfDocument::load_from_file(path_ref)?;
+            let joy_path = path_ref.with_file_name(format!("{stem} - Joysticks.prf"));
+            let joysticks = if joy_path.is_file() {
+                Some(XPlanePrfDocument::load_from_file(joy_path)?)
+            } else {
+                None
+            };
+            return Ok(Self {
+                keys,
+                joysticks,
+                preset_label: stem.to_string(),
+                is_sub_target: true,
+            });
+        }
+
+        if let Some(stem) = strip_suffix_ci(file_name, " - Joysticks.prf") {
+            let joysticks = XPlanePrfDocument::load_from_file(path_ref)?;
+            let keys_path = path_ref.with_file_name(format!("{stem} - Keys.prf"));
+            let keys = if keys_path.is_file() {
+                XPlanePrfDocument::load_from_file(keys_path)?
+            } else {
+                let global_keys = path_ref
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(|prefs| prefs.join("X-Plane Keys.prf"))
+                    .filter(|p| p.is_file());
+                if let Some(gk) = global_keys {
+                    XPlanePrfDocument::load_from_file(gk)?
+                } else {
+                    XPlanePrfDocument::builtin_template()?
+                }
+            };
+            return Ok(Self {
+                keys,
+                joysticks: Some(joysticks),
+                preset_label: stem.to_string(),
+                is_sub_target: true,
+            });
+        }
+
+        let doc = XPlanePrfDocument::load_from_file(path_ref)?;
+        Ok(Self {
+            keys: doc,
+            joysticks: None,
+            preset_label: file_name.to_string(),
+            is_sub_target: false,
+        })
+    }
+
+    pub fn load_from_dir(dir: &Path, sub_target: Option<&str>) -> Result<Option<Self>, GameError> {
+        if let Some(st) = sub_target.map(str::trim).filter(|s| !s.is_empty()) {
+            let stem = sanitize_xplane_sub_target(st, "X56DeckXPlane");
+            let profiles_dir = dir.join("control profiles");
+            let sub_keys = profiles_dir.join(format!("{stem} - Keys.prf"));
+            let sub_joys = profiles_dir.join(format!("{stem} - Joysticks.prf"));
+            let sub_single = profiles_dir.join(format!("{stem}.prf"));
+
+            if sub_keys.is_file() || sub_joys.is_file() {
+                let keys = if sub_keys.is_file() {
+                    XPlanePrfDocument::load_from_file(&sub_keys)?
+                } else {
+                    let global_keys = dir.join("X-Plane Keys.prf");
+                    if global_keys.is_file() {
+                        XPlanePrfDocument::load_from_file(&global_keys)?
+                    } else {
+                        XPlanePrfDocument::builtin_template()?
+                    }
+                };
+                let joysticks = if sub_joys.is_file() {
+                    Some(XPlanePrfDocument::load_from_file(&sub_joys)?)
+                } else {
+                    None
+                };
+                return Ok(Some(Self {
+                    keys,
+                    joysticks,
+                    preset_label: stem,
+                    is_sub_target: true,
+                }));
+            }
+
+            if sub_single.is_file() {
+                return Ok(Some(Self {
+                    keys: XPlanePrfDocument::load_from_file(&sub_single)?,
+                    joysticks: None,
+                    preset_label: stem,
+                    is_sub_target: true,
+                }));
+            }
+            return Ok(None);
+        }
+
+        let keys_path = dir.join("X-Plane Keys.prf");
+        let joy_path = dir.join("X-Plane Joystick Settings.prf");
+        if !keys_path.is_file() && !joy_path.is_file() {
+            return Ok(None);
+        }
+        let keys = if keys_path.is_file() {
+            XPlanePrfDocument::load_from_file(&keys_path)?
+        } else {
+            XPlanePrfDocument::builtin_template()?
+        };
+        let joysticks = if joy_path.is_file() {
+            Some(XPlanePrfDocument::load_from_file(&joy_path)?)
+        } else {
+            None
+        };
+        Ok(Some(Self {
+            keys,
+            joysticks,
+            preset_label: "X-Plane Keys.prf".to_string(),
+            is_sub_target: false,
+        }))
+    }
+}
+
 pub fn audit_profile_against_xplane(
     profile: &FullProfile,
     doc: &XPlanePrfDocument,
 ) -> GameAuditReport {
+    let set = XPlaneConfigSet::from_single(doc.clone(), "X-Plane Keys.prf");
+    audit_profile_against_xplane_set(profile, &set)
+}
+
+pub fn audit_profile_against_xplane_set(
+    profile: &FullProfile,
+    set: &XPlaneConfigSet,
+) -> GameAuditReport {
+    let doc = &set.keys;
     let mut report = GameAuditReport {
         game: GameId::XPlane,
-        preset_name: "X-Plane Keys.prf".to_string(),
+        preset_name: set.preset_label.clone(),
         keyboard_layout: None,
         ..GameAuditReport::default()
     };
@@ -914,10 +1244,32 @@ pub fn audit_profile_against_xplane(
     let mut uinput_buttons: BTreeMap<String, Vec<ModeSlot>> = BTreeMap::new();
 
     if let Some(prog) = &profile.programming {
+        for button_id in prog.configured_native_buttons_for_game(XPLANE_GAME_SLUG) {
+            match prog.native_binding_actions_for_game(&button_id, XPLANE_GAME_SLUG) {
+                Ok(actions) => {
+                    if !report
+                        .native_hold_buttons
+                        .iter()
+                        .any(|h| h.button_id == button_id)
+                    {
+                        report
+                            .native_hold_buttons
+                            .push(NativeHoldInfo { button_id, actions });
+                    }
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    if !report.native_binding_errors.contains(&msg) {
+                        report.native_binding_errors.push(msg);
+                    }
+                }
+            }
+        }
+
         for mode in ModeSlot::ALL {
             let bindings = prog.bindings_for(mode);
             for (button_id, cell) in &bindings.cells {
-                if !cell.is_assigned() {
+                if prog.is_native_button(button_id) || !cell.is_assigned() {
                     continue;
                 }
                 report.total_cells_checked += 1;
@@ -1030,14 +1382,17 @@ pub fn audit_profile_against_xplane(
     }
 
     let mut joy_actions_by_btn: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for jb in doc.joy_buttons.values() {
-        if !is_active_xplane_cmd(&jb.command) {
-            continue;
-        }
-        if let Some(btn_id) = xplane_joy_button_to_button_id(jb.button_num, doc.single_unit) {
-            let list = joy_actions_by_btn.entry(btn_id).or_default();
-            if !list.contains(&jb.command) {
-                list.push(jb.command.clone());
+    for joy_doc in set.joysticks.iter().chain(std::iter::once(&set.keys)) {
+        for jb in joy_doc.joy_buttons.values() {
+            if !is_active_xplane_cmd(&jb.command) {
+                continue;
+            }
+            if let Some(btn_id) = xplane_joy_button_to_button_id(jb.button_num, &joy_doc.device_map)
+            {
+                let list = joy_actions_by_btn.entry(btn_id).or_default();
+                if !list.contains(&jb.command) {
+                    list.push(jb.command.clone());
+                }
             }
         }
     }
@@ -1049,6 +1404,16 @@ pub fn audit_profile_against_xplane(
                 modes: modes.clone(),
                 actions,
             });
+        } else if let Some(existing) = report
+            .native_hold_buttons
+            .iter_mut()
+            .find(|h| h.button_id == button_id)
+        {
+            for action in actions {
+                if !existing.actions.contains(&action) {
+                    existing.actions.push(action);
+                }
+            }
         } else {
             report
                 .native_hold_buttons
@@ -1064,6 +1429,16 @@ pub fn import_xplane_into_profile(
     doc: &XPlanePrfDocument,
     mode: ImportMode,
 ) -> Result<GameImportReport, GameError> {
+    let set = XPlaneConfigSet::from_single(doc.clone(), "X-Plane Keys.prf");
+    import_xplane_set_into_profile(profile, &set, mode)
+}
+
+pub fn import_xplane_set_into_profile(
+    profile: &mut FullProfile,
+    set: &XPlaneConfigSet,
+    mode: ImportMode,
+) -> Result<GameImportReport, GameError> {
+    let doc = &set.keys;
     let mut report = GameImportReport {
         game: GameId::XPlane,
         ..GameImportReport::default()
@@ -1076,9 +1451,16 @@ pub fn import_xplane_into_profile(
             sync_keys_from_binds,
         } => {
             for slot in ModeSlot::ALL {
+                let native_ids: HashSet<String> = prog
+                    .bindings_for(slot)
+                    .cells
+                    .keys()
+                    .filter(|id| prog.is_native_button(id))
+                    .cloned()
+                    .collect();
                 let bindings = prog.bindings_for_mut(slot);
-                for cell in bindings.cells.values_mut() {
-                    if !cell.is_assigned() || cell.is_sequence() {
+                for (button_id, cell) in bindings.cells.iter_mut() {
+                    if native_ids.contains(button_id) || !cell.is_assigned() || cell.is_sequence() {
                         continue;
                     }
                     let current_actions = cell.actions_for_game(XPLANE_GAME_SLUG);
@@ -1114,20 +1496,23 @@ pub fn import_xplane_into_profile(
             overwrite,
         } => {
             let mut joy_to_actions: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for jb in doc.joy_buttons.values() {
-                if !is_active_xplane_cmd(&jb.command) {
-                    continue;
-                }
-                if let Some(btn_id) = xplane_joy_button_to_button_id(jb.button_num, doc.single_unit)
-                {
-                    let list = joy_to_actions.entry(btn_id).or_default();
-                    if !list.contains(&jb.command) {
-                        list.push(jb.command.clone());
+            for joy_doc in set.joysticks.iter().chain(std::iter::once(&set.keys)) {
+                for jb in joy_doc.joy_buttons.values() {
+                    if !is_active_xplane_cmd(&jb.command) {
+                        continue;
+                    }
+                    if let Some(btn_id) =
+                        xplane_joy_button_to_button_id(jb.button_num, &joy_doc.device_map)
+                    {
+                        let list = joy_to_actions.entry(btn_id).or_default();
+                        if !list.contains(&jb.command) {
+                            list.push(jb.command.clone());
+                        }
                     }
                 }
             }
 
-            let target_bindings = prog.bindings_for_mut(target_mode);
+            let mut imported_keyboard_buttons: Vec<String> = Vec::new();
             for (button_id, actions) in joy_to_actions {
                 let mut found_chord: Option<XPlaneKeyChord> = None;
                 for cmd in &actions {
@@ -1142,12 +1527,17 @@ pub fn import_xplane_into_profile(
                     continue;
                 };
 
-                let already_assigned = target_bindings
+                let already_configured = prog
+                    .bindings_for(target_mode)
                     .cells
                     .get(&button_id)
-                    .is_some_and(CommandCell::is_assigned);
-                if already_assigned && !overwrite {
+                    .is_some_and(CommandCell::is_configured);
+                if already_configured && !overwrite {
                     report.cells_skipped += 1;
+                    continue;
+                }
+                if prog.is_native_button(&button_id) && !overwrite {
+                    report.native_holds_preserved.push(button_id);
                     continue;
                 }
 
@@ -1156,17 +1546,25 @@ pub fn import_xplane_into_profile(
                     .and_then(|s| s.rsplit('/').next())
                     .unwrap_or(&button_id)
                     .to_string();
-                let mut new_cell = CommandCell {
-                    button_id: button_id.clone(),
-                    name: display_name,
-                    keys: chord.to_x56_keys(),
-                    steps: Vec::new(),
-                    ed_actions: Vec::new(),
-                    game_actions: BTreeMap::new(),
-                };
+                let mut new_cell = prog
+                    .bindings_for(target_mode)
+                    .cells
+                    .get(&button_id)
+                    .cloned()
+                    .unwrap_or_default();
+                new_cell.button_id = button_id.clone();
+                new_cell.name = display_name;
+                new_cell.keys = chord.to_x56_keys();
+                new_cell.steps.clear();
                 new_cell.set_actions_for_game(XPLANE_GAME_SLUG, actions);
-                target_bindings.cells.insert(button_id, new_cell);
+                prog.bindings_for_mut(target_mode)
+                    .cells
+                    .insert(button_id.clone(), new_cell);
+                imported_keyboard_buttons.push(button_id);
                 report.cells_imported += 1;
+            }
+            for button_id in imported_keyboard_buttons {
+                prog.set_binding_mode(button_id, BindingMode::Keyboard);
             }
         }
     }
@@ -1177,9 +1575,9 @@ pub fn import_xplane_into_profile(
 
     let assigned_chords: BTreeSet<XPlaneKeyChord> = ModeSlot::ALL
         .into_iter()
-        .flat_map(|m| prog.bindings_for(m).cells.values())
-        .filter(|c| c.is_assigned() && !c.is_sequence())
-        .filter_map(|c| XPlaneKeyChord::from_x56_keys(&c.keys).ok())
+        .flat_map(|m| prog.bindings_for(m).cells.iter())
+        .filter(|(id, c)| !prog.is_native_button(id) && c.is_assigned() && !c.is_sequence())
+        .filter_map(|(_, c)| XPlaneKeyChord::from_x56_keys(&c.keys).ok())
         .collect();
 
     for (cmd, bindings) in &doc.key_bindings {
@@ -1203,7 +1601,43 @@ pub fn export_profile_to_xplane(
     template: &XPlanePrfDocument,
     opts: &GameExportOptions,
 ) -> Result<(XPlanePrfDocument, GameExportReport), GameError> {
-    let mut doc = template.clone();
+    let mut set = XPlaneConfigSet::from_single(template.clone(), "X-Plane Keys.prf");
+    let (report, _) = export_profile_to_xplane_set(profile, &mut set, opts)?;
+    Ok((set.keys, report))
+}
+
+fn strip_joy_conflicts_in_doc(
+    doc: &mut XPlanePrfDocument,
+    uinput_buttons: &HashSet<String>,
+    report: &mut GameExportReport,
+) -> Result<bool, GameError> {
+    let mut to_clear: Vec<(u16, String, String)> = Vec::new();
+    for jb in doc.joy_buttons.values() {
+        if !is_active_xplane_cmd(&jb.command) {
+            continue;
+        }
+        if let Some(btn_id) = xplane_joy_button_to_button_id(jb.button_num, &doc.device_map) {
+            if uinput_buttons.contains(&btn_id) {
+                to_clear.push((jb.button_num, jb.command.clone(), btn_id));
+            }
+        }
+    }
+
+    let mut modified = false;
+    for (btn_num, cmd, btn_id) in to_clear {
+        if doc.clear_joy_button(btn_num)? {
+            modified = true;
+            report.conflicts_stripped.push((cmd, btn_id));
+        }
+    }
+    Ok(modified)
+}
+
+pub fn export_profile_to_xplane_set(
+    profile: &FullProfile,
+    set: &mut XPlaneConfigSet,
+    opts: &GameExportOptions,
+) -> Result<(GameExportReport, bool), GameError> {
     let preset_name = opts
         .preset_name
         .as_deref()
@@ -1222,6 +1656,12 @@ pub fn export_profile_to_xplane(
     if let Some(prog) = &profile.programming {
         for mode in ModeSlot::ALL {
             for (button_id, cell) in &prog.bindings_for(mode).cells {
+                if prog.is_native_button(button_id) {
+                    if cell.is_configured() && !report.native_buttons.contains(button_id) {
+                        report.native_buttons.push(button_id.clone());
+                    }
+                    continue;
+                }
                 if !cell.is_assigned() {
                     continue;
                 }
@@ -1240,7 +1680,7 @@ pub fn export_profile_to_xplane(
 
                 let chord = XPlaneKeyChord::from_x56_keys(&cell.keys)?;
                 for cmd_spec in &cell_actions {
-                    doc.set_command_key_binding(cmd_spec, &chord)?;
+                    set.keys.set_command_key_binding(cmd_spec, &chord)?;
                     if !report.actions_updated.contains(cmd_spec) {
                         report.actions_updated.push(cmd_spec.clone());
                     }
@@ -1249,31 +1689,30 @@ pub fn export_profile_to_xplane(
         }
     }
 
+    let mut joysticks_modified = false;
     if opts.strip_conflicting_interface0 && !uinput_buttons.is_empty() {
-        let mut to_clear: Vec<(u16, String, String)> = Vec::new();
-        for jb in doc.joy_buttons.values() {
-            if !is_active_xplane_cmd(&jb.command) {
-                continue;
-            }
-            if let Some(btn_id) = xplane_joy_button_to_button_id(jb.button_num, doc.single_unit) {
-                if uinput_buttons.contains(&btn_id) {
-                    to_clear.push((jb.button_num, jb.command.clone(), btn_id));
-                }
-            }
+        if let Some(ref mut jdoc) = set.joysticks {
+            joysticks_modified = strip_joy_conflicts_in_doc(jdoc, &uinput_buttons, &mut report)?;
         }
-
-        for (btn_num, cmd, btn_id) in to_clear {
-            if doc.clear_joy_button(btn_num)? {
-                report.conflicts_stripped.push((cmd, btn_id));
-            }
-        }
+        let _ = strip_joy_conflicts_in_doc(&mut set.keys, &uinput_buttons, &mut report)?;
     }
 
-    Ok((doc, report))
+    Ok((report, joysticks_modified))
 }
 
 pub fn install_xplane_to_dir(
     doc: &XPlanePrfDocument,
+    dir: &Path,
+    opts: &GameExportOptions,
+    report: &mut GameExportReport,
+) -> Result<PathBuf, GameError> {
+    let set = XPlaneConfigSet::from_single(doc.clone(), report.preset_name.clone());
+    install_xplane_set_to_dir(&set, false, dir, opts, report)
+}
+
+pub fn install_xplane_set_to_dir(
+    set: &XPlaneConfigSet,
+    joysticks_modified: bool,
     dir: &Path,
     opts: &GameExportOptions,
     report: &mut GameExportReport,
@@ -1284,34 +1723,55 @@ pub fn install_xplane_to_dir(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let output_path = if let Some(st) = sub_target {
+    if let Some(st) = sub_target {
         let profiles_dir = dir.join("control profiles");
         fs::create_dir_all(&profiles_dir).map_err(|source| GameError::Io {
             path: profiles_dir.clone(),
             source,
         })?;
-        let stem = sanitize_file_stem(st, "X56DeckXPlane");
-        profiles_dir.join(format!("{stem}.prf"))
-    } else {
-        fs::create_dir_all(dir).map_err(|source| GameError::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?;
-        let stem = sanitize_file_stem(&report.preset_name, "X56DeckXPlane");
-        dir.join(format!("{stem}.prf"))
-    };
+        let stem = sanitize_xplane_sub_target(st, "X56DeckXPlane");
+        let sub_single = profiles_dir.join(format!("{stem}.prf"));
+        let sub_keys = profiles_dir.join(format!("{stem} - Keys.prf"));
+        let sub_joys = profiles_dir.join(format!("{stem} - Joysticks.prf"));
+
+        let use_single = sub_single.is_file() && !sub_keys.is_file() && !sub_joys.is_file();
+        let output_path = if use_single { sub_single } else { sub_keys };
+
+        if opts.create_backup {
+            report.backup_path = backup_file_if_exists(&output_path)?;
+        }
+        atomic_write_file(&output_path, set.keys.to_prf_text().as_bytes())?;
+        report.output_path = Some(output_path.clone());
+
+        if !use_single && joysticks_modified {
+            if let Some(ref jdoc) = set.joysticks {
+                if opts.create_backup {
+                    let _ = backup_file_if_exists(&sub_joys)?;
+                }
+                atomic_write_file(&sub_joys, jdoc.to_prf_text().as_bytes())?;
+            }
+        }
+
+        // Nunca sobrescribir `X-Plane Keys.prf` global con un perfil sub-target.
+        report.preset_activated = false;
+        report.preset_backup = None;
+        return Ok(output_path);
+    }
+
+    fs::create_dir_all(dir).map_err(|source| GameError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let stem = sanitize_file_stem(&report.preset_name, "X56DeckXPlane");
+    let output_path = dir.join(format!("{stem}.prf"));
 
     if opts.create_backup {
         report.backup_path = backup_file_if_exists(&output_path)?;
     }
-
-    fs::write(&output_path, doc.to_prf_text()).map_err(|source| GameError::Io {
-        path: output_path.clone(),
-        source,
-    })?;
+    atomic_write_file(&output_path, set.keys.to_prf_text().as_bytes())?;
     report.output_path = Some(output_path.clone());
 
-    if opts.activate_preset {
+    if opts.activate_preset && !looks_like_joysticks_only_doc(&set.keys) {
         let keys_path = dir.join("X-Plane Keys.prf");
         if keys_path == output_path {
             report.preset_backup = report.backup_path.clone();
@@ -1320,11 +1780,18 @@ pub fn install_xplane_to_dir(
             if opts.create_backup {
                 report.preset_backup = backup_file_if_exists(&keys_path)?;
             }
-            fs::write(&keys_path, doc.to_prf_text()).map_err(|source| GameError::Io {
-                path: keys_path,
-                source,
-            })?;
+            atomic_write_file(&keys_path, set.keys.to_prf_text().as_bytes())?;
             report.preset_activated = true;
+        }
+
+        if joysticks_modified {
+            if let Some(ref jdoc) = set.joysticks {
+                let joy_path = dir.join("X-Plane Joystick Settings.prf");
+                if opts.create_backup {
+                    let _ = backup_file_if_exists(&joy_path)?;
+                }
+                atomic_write_file(&joy_path, jdoc.to_prf_text().as_bytes())?;
+            }
         }
     }
 
@@ -1362,32 +1829,46 @@ impl XPlaneAdapter {
         }
     }
 
-    fn resolve_xplane_doc(
+    fn resolve_xplane_set(
         file_path: Option<&Path>,
         sub_target: Option<&str>,
-    ) -> Result<XPlanePrfDocument, GameError> {
+    ) -> Result<XPlaneConfigSet, GameError> {
         if let Some(path) = file_path {
-            return XPlanePrfDocument::load_from_file(path);
+            if path.is_dir() {
+                if let Some(set) = XPlaneConfigSet::load_from_dir(path, sub_target)? {
+                    return Ok(set);
+                }
+                if let Some(set) = XPlaneConfigSet::load_from_dir(path, None)? {
+                    return Ok(set);
+                }
+                return Ok(XPlaneConfigSet::from_single(
+                    XPlanePrfDocument::builtin_template()?,
+                    "X-Plane Keys.prf",
+                ));
+            }
+            return XPlaneConfigSet::load_from_file(path);
         }
+
         let installations = detect_xplane_installations();
         if let Some(st) = sub_target.map(str::trim).filter(|s| !s.is_empty()) {
-            let stem = sanitize_file_stem(st, "X56DeckXPlane");
             for inst in &installations {
-                let candidate = inst
-                    .config_dir
-                    .join("control profiles")
-                    .join(format!("{stem}.prf"));
-                if candidate.is_file() {
-                    return XPlanePrfDocument::load_from_file(candidate);
+                if let Some(set) = XPlaneConfigSet::load_from_dir(&inst.config_dir, Some(st))? {
+                    return Ok(set);
                 }
             }
         }
-        for inst in installations {
-            if let Some(active) = inst.active_file {
-                return XPlanePrfDocument::load_from_file(active);
+        for inst in &installations {
+            if let Some(set) = XPlaneConfigSet::load_from_dir(&inst.config_dir, None)? {
+                return Ok(set);
+            }
+            if let Some(ref active) = inst.active_file {
+                return XPlaneConfigSet::load_from_file(active);
             }
         }
-        XPlanePrfDocument::builtin_template()
+        Ok(XPlaneConfigSet::from_single(
+            XPlanePrfDocument::builtin_template()?,
+            "X-Plane Keys.prf",
+        ))
     }
 }
 
@@ -1405,8 +1886,18 @@ impl GameAdapter for XPlaneAdapter {
         profile: &FullProfile,
         file_path: Option<&Path>,
     ) -> Result<GameAuditReport, GameError> {
-        let doc = Self::resolve_xplane_doc(file_path, None)?;
-        Ok(audit_profile_against_xplane(profile, &doc))
+        let set = Self::resolve_xplane_set(file_path, None)?;
+        Ok(audit_profile_against_xplane_set(profile, &set))
+    }
+
+    fn audit_with_sub_target(
+        &self,
+        profile: &FullProfile,
+        file_path: Option<&Path>,
+        sub_target: Option<&str>,
+    ) -> Result<GameAuditReport, GameError> {
+        let set = Self::resolve_xplane_set(file_path, sub_target)?;
+        Ok(audit_profile_against_xplane_set(profile, &set))
     }
 
     fn import(
@@ -1415,8 +1906,8 @@ impl GameAdapter for XPlaneAdapter {
         file_path: Option<&Path>,
         opts: &GameImportOptions,
     ) -> Result<GameImportReport, GameError> {
-        let doc = Self::resolve_xplane_doc(file_path, opts.sub_target.as_deref())?;
-        import_xplane_into_profile(profile, &doc, opts.mode)
+        let set = Self::resolve_xplane_set(file_path, opts.sub_target.as_deref())?;
+        import_xplane_set_into_profile(profile, &set, opts.mode)
     }
 
     fn export_to_file(
@@ -1426,12 +1917,12 @@ impl GameAdapter for XPlaneAdapter {
         output_path: &Path,
         opts: &GameExportOptions,
     ) -> Result<GameExportReport, GameError> {
-        let template = Self::resolve_xplane_doc(template_path, opts.sub_target.as_deref())?;
-        let (doc, mut report) = export_profile_to_xplane(profile, &template, opts)?;
-        fs::write(output_path, doc.to_prf_text()).map_err(|source| GameError::Io {
-            path: output_path.to_path_buf(),
-            source,
-        })?;
+        let mut set = Self::resolve_xplane_set(template_path, opts.sub_target.as_deref())?;
+        let (mut report, _) = export_profile_to_xplane_set(profile, &mut set, opts)?;
+        if opts.create_backup {
+            report.backup_path = backup_file_if_exists(output_path)?;
+        }
+        atomic_write_file(output_path, set.keys.to_prf_text().as_bytes())?;
         report.output_path = Some(output_path.to_path_buf());
         Ok(report)
     }
@@ -1453,37 +1944,68 @@ impl GameAdapter for XPlaneAdapter {
                 .ok_or(GameError::ConfigDirNotFound(GameId::XPlane))?
         };
 
-        let template = if let Some(tp) = template_path {
-            XPlanePrfDocument::load_from_file(tp)?
-        } else if let Some(st) = opts
+        let sub_target = opts
             .sub_target
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let stem = sanitize_file_stem(st, "X56DeckXPlane");
-            let sub_prf = dir.join("control profiles").join(format!("{stem}.prf"));
-            if sub_prf.is_file() {
-                XPlanePrfDocument::load_from_file(&sub_prf)?
-            } else {
-                let keys_prf = dir.join("X-Plane Keys.prf");
-                if keys_prf.is_file() {
-                    XPlanePrfDocument::load_from_file(&keys_prf)?
+            .filter(|s| !s.is_empty());
+
+        let mut set = if let Some(tp) = template_path {
+            let mut loaded = XPlaneConfigSet::load_from_file(tp)?;
+            let tp_name = tp.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if is_xplane_joysticks_filename(tp_name) && !is_xplane_keys_filename(tp_name) {
+                if let Some(dir_set) = XPlaneConfigSet::load_from_dir(&dir, sub_target)? {
+                    loaded.keys = dir_set.keys;
                 } else {
-                    XPlanePrfDocument::builtin_template()?
+                    let keys_prf = dir.join("X-Plane Keys.prf");
+                    if keys_prf.is_file() {
+                        loaded.keys = XPlanePrfDocument::load_from_file(&keys_prf)?;
+                    }
+                }
+            } else if loaded.joysticks.is_none() {
+                if let Some(dir_set) = XPlaneConfigSet::load_from_dir(&dir, sub_target)? {
+                    loaded.joysticks = dir_set.joysticks;
+                } else if sub_target.is_none() {
+                    let joy_prf = dir.join("X-Plane Joystick Settings.prf");
+                    if joy_prf.is_file() {
+                        loaded.joysticks = Some(XPlanePrfDocument::load_from_file(&joy_prf)?);
+                    }
                 }
             }
+            loaded
+        } else if let Some(existing) = XPlaneConfigSet::load_from_dir(&dir, sub_target)? {
+            existing
         } else {
             let keys_prf = dir.join("X-Plane Keys.prf");
-            if keys_prf.is_file() {
+            let keys = if keys_prf.is_file() {
                 XPlanePrfDocument::load_from_file(&keys_prf)?
             } else {
                 XPlanePrfDocument::builtin_template()?
+            };
+            let joysticks = if sub_target.is_none() {
+                let joy_prf = dir.join("X-Plane Joystick Settings.prf");
+                if joy_prf.is_file() {
+                    Some(XPlanePrfDocument::load_from_file(&joy_prf)?)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            XPlaneConfigSet {
+                keys,
+                joysticks,
+                preset_label: sub_target
+                    .map(|s| sanitize_xplane_sub_target(s, "X56DeckXPlane"))
+                    .unwrap_or_else(|| "X-Plane Keys.prf".to_string()),
+                is_sub_target: sub_target.is_some(),
             }
         };
 
-        let (doc, mut report) = export_profile_to_xplane(profile, &template, opts)?;
-        let _written = install_xplane_to_dir(&doc, &dir, opts, &mut report)?;
+        let (mut report, joysticks_modified) =
+            export_profile_to_xplane_set(profile, &mut set, opts)?;
+        let _written =
+            install_xplane_set_to_dir(&set, joysticks_modified, &dir, opts, &mut report)?;
         Ok(report)
     }
 }
@@ -1569,7 +2091,7 @@ R SHIFT CTRL sim/lights/taxi_lights_toggle
             .programming
             .get_or_insert_with(ProgrammingProfile::default);
 
-        // Stick trigger (_joy_BUTN_use0) and Throttle E (_joy_BUTN_use33)
+        // Stick trigger (_joy_BUTN_use0) and Throttle E (_joy_BUTN_use160 on dev 1)
         prog.set_cell(
             ModeSlot::M1,
             CommandCell {
@@ -1607,7 +2129,19 @@ R SHIFT CTRL sim/lights/taxi_lights_toggle
         );
         prog.set_cell(ModeSlot::M1, gear);
 
-        let template = XPlanePrfDocument::builtin_template().expect("builtin X-Plane template");
+        let combined_prf = "\
+I
+1005 Version
+G <NONE> sim/flight_controls/landing_gear_toggle
+_joy_unique_id0 usb-Logitech_X56_HOTAS_Stick-event-joystick
+_joy_unique_id1 usb-Logitech_X56_HOTAS_Throttle-event-joystick
+_joy_BUTN_use0 sim/weapons/fire_guns
+_joy_BUTN_use1 sim/weapons/fire_missiles
+_joy_BUTN_use2 sim/none/none
+_joy_BUTN_use33 sim/flight_controls/speed_brakes_toggle
+_joy_BUTN_use160 sim/flight_controls/speed_brakes_toggle
+";
+        let template = XPlanePrfDocument::parse(combined_prf).expect("combined template");
         let pre_audit = audit_profile_against_xplane(&prof, &template);
         assert!(pre_audit
             .interface0_conflicts
@@ -1639,7 +2173,11 @@ R SHIFT CTRL sim/lights/taxi_lights_toggle
             .contains("_joy_BUTN_use0 sim/none/none"));
         assert!(exported
             .to_prf_text()
-            .contains("_joy_BUTN_use33 sim/none/none"));
+            .contains("_joy_BUTN_use160 sim/none/none"));
+        // _joy_BUTN_use33 is NOT wrapped % 33 to thr_btn_e so it stays untouched
+        assert!(exported
+            .to_prf_text()
+            .contains("_joy_BUTN_use33 sim/flight_controls/speed_brakes_toggle"));
         assert!(exported
             .to_prf_text()
             .contains("G CTRL sim/flight_controls/landing_gear_toggle"));
@@ -1655,7 +2193,7 @@ R SHIFT CTRL sim/lights/taxi_lights_toggle
     }
 
     #[test]
-    fn link_edit_export_reaudit_and_inject_subtarget_with_activation_and_backup() {
+    fn link_edit_export_reaudit_and_inject_subtarget_preserves_global_keys_with_backup() {
         let mut prof = FullProfile::new("XP Link Test");
         let prog = prof
             .programming
@@ -1716,11 +2254,8 @@ R SHIFT CTRL sim/lights/taxi_lights_toggle
         let prefs_dir = std::env::temp_dir().join(unique);
         let profiles_dir = prefs_dir.join("control profiles");
         fs::create_dir_all(&profiles_dir).unwrap();
-        fs::write(
-            prefs_dir.join("X-Plane Keys.prf"),
-            BUILTIN_XPLANE_TEMPLATE_PRF,
-        )
-        .unwrap();
+        let global_keys_path = prefs_dir.join("X-Plane Keys.prf");
+        fs::write(&global_keys_path, BUILTIN_XPLANE_TEMPLATE_PRF).unwrap();
         fs::write(
             profiles_dir.join("Cessna_172.prf"),
             BUILTIN_XPLANE_TEMPLATE_PRF,
@@ -1743,12 +2278,16 @@ R SHIFT CTRL sim/lights/taxi_lights_toggle
             .as_ref()
             .is_some_and(|p| p.ends_with("control profiles/Cessna_172.prf") && p.is_file()));
         assert!(exp_rep.backup_path.as_ref().is_some_and(|p| p.is_file()));
-        assert!(exp_rep.preset_activated);
-        assert!(exp_rep.preset_backup.as_ref().is_some_and(|p| p.is_file()));
+        // Sub-target inject NEVER overwrites global X-Plane Keys.prf
+        assert!(!exp_rep.preset_activated);
+        assert!(exp_rep.preset_backup.is_none());
+        assert_eq!(
+            fs::read_to_string(&global_keys_path).unwrap(),
+            BUILTIN_XPLANE_TEMPLATE_PRF
+        );
 
-        let active_keys = prefs_dir.join("X-Plane Keys.prf");
         let reaudit = adapter
-            .audit(&prof, Some(&active_keys))
+            .audit_with_sub_target(&prof, Some(&prefs_dir), Some("Cessna_172"))
             .expect("reaudit ok");
         assert!(reaudit.is_clean());
 
@@ -1760,5 +2299,341 @@ R SHIFT CTRL sim/lights/taxi_lights_toggle
             .is_some_and(|p| p.ends_with("X-Plane Keys.prf")));
 
         let _ = fs::remove_dir_all(&prefs_dir);
+    }
+
+    #[test]
+    fn device_slots_160_stride_ignores_non_x56_and_supports_unique_id_location_dev() {
+        let joy_prf = "\
+I
+1100 Version
+_joy_unique_id0 VKBsim Gladiator EVO R
+_joy_location0 /dev/input/by-id/usb-VKB_Gladiator-event-joystick
+_joy_unique_id1 VID_046D&PID_C22B
+_joy_location2 /dev/input/by-id/usb-Logitech_X56_HOTAS_Throttle-event-joystick
+_joy_DEV3 Saitek Pro Flight X-56 Rhino Stick
+_joy_BUTN_use0 sim/weapons/fire_guns
+_joy_BUTN_use33 sim/flight_controls/flaps_down
+_joy_BUTN_use160 sim/weapons/fire_missiles
+_joy_BUTN_use320 sim/flight_controls/speed_brakes_toggle
+_joy_BUTN_use352 sim/flight_controls/tailhook_down
+_joy_BUTN_use480 sim/view/chase
+";
+        let doc = XPlanePrfDocument::parse(joy_prf).unwrap();
+        assert_eq!(doc.device_map.get(&0), None);
+        assert_eq!(doc.device_map.get(&1), Some(&DeviceKind::Stick));
+        assert_eq!(doc.device_map.get(&2), Some(&DeviceKind::Throttle));
+        assert_eq!(doc.device_map.get(&3), Some(&DeviceKind::Stick));
+
+        // Slot 0 (VKB) and invalid btn_idx 33 on stick ignored completely
+        assert_eq!(xplane_joy_button_to_button_id(0, &doc.device_map), None);
+        assert_eq!(xplane_joy_button_to_button_id(33, &doc.device_map), None);
+        // Slot 1 (X56 Stick): 160 + 0 = 160 -> stick_trigger
+        assert_eq!(
+            xplane_joy_button_to_button_id(160, &doc.device_map).as_deref(),
+            Some("stick_trigger")
+        );
+        // Slot 2 (X56 Throttle): 320 + 0 = 320 -> thr_btn_e; 320 + 32 = 352 -> thr_sld
+        assert_eq!(
+            xplane_joy_button_to_button_id(320, &doc.device_map).as_deref(),
+            Some("thr_btn_e")
+        );
+        assert_eq!(
+            xplane_joy_button_to_button_id(352, &doc.device_map).as_deref(),
+            Some("thr_sld")
+        );
+        // Slot 3 (_joy_DEV3 fallback): 480 + 0 = 480 -> stick_trigger
+        assert_eq!(
+            xplane_joy_button_to_button_id(480, &doc.device_map).as_deref(),
+            Some("stick_trigger")
+        );
+    }
+
+    #[test]
+    fn opt_modifier_maps_to_alt() {
+        assert_eq!(xplane_key_to_x56_key("OPT"), Some("LAlt"));
+        let prf = "I\n1005 Version\nC OPT sim/view/chase\nG CTRL+OPT sim/lights/strobe\n";
+        let doc = XPlanePrfDocument::parse(prf).unwrap();
+        let chase = doc.key_bindings.get("sim/view/chase").unwrap();
+        assert_eq!(chase[0].chord.modifiers, vec!["ALT"]);
+        assert_eq!(chase[0].chord.to_x56_keys(), vec!["LAlt", "C"]);
+        let strobe = doc.key_bindings.get("sim/lights/strobe").unwrap();
+        assert_eq!(strobe[0].chord.modifiers, vec!["CTRL", "ALT"]);
+    }
+
+    #[test]
+    fn paired_keys_and_joysticks_audit_strip_subtarget_spaces_and_never_overwrite_keys_with_joy() {
+        let dir = std::env::temp_dir().join(format!(
+            "x56_xp_paired_{}_{}",
+            std::process::id(),
+            unix_timestamp_secs()
+        ));
+        let profiles_dir = dir.join("control profiles");
+        fs::create_dir_all(&profiles_dir).unwrap();
+
+        let keys_content = "I\n1005 Version\nG <NONE> sim/flight_controls/landing_gear_toggle\n";
+        let joys_content = "\
+I
+1100 Version
+_joy_unique_id0 VID_0738&PID_2221
+_joy_unique_id1 VID_0738&PID_A221
+_joy_BUTN_use0 sim/weapons/fire_guns
+_joy_BUTN_use160 sim/flight_controls/speed_brakes_toggle
+";
+        let global_keys = dir.join("X-Plane Keys.prf");
+        let global_joys = dir.join("X-Plane Joystick Settings.prf");
+        fs::write(&global_keys, keys_content).unwrap();
+        fs::write(&global_joys, joys_content).unwrap();
+
+        let sub_keys = profiles_dir.join("Cessna 172 - Keys.prf");
+        let sub_joys = profiles_dir.join("Cessna 172 - Joysticks.prf");
+        fs::write(&sub_keys, keys_content).unwrap();
+        fs::write(&sub_joys, joys_content).unwrap();
+
+        let inst = inspect_xplane_dir(&dir, "Test").unwrap();
+        assert!(inst.sub_targets.contains(&"Cessna 172".to_string()));
+        assert!(!inst.sub_targets.iter().any(|s| s.contains(" - Keys")));
+
+        let mut prof = FullProfile::new("Paired XP");
+        let prog = prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        // Native button on stick_trigger -> NOT stripped
+        prog.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        let mut trig = CommandCell {
+            button_id: "stick_trigger".into(),
+            name: "Trigger".into(),
+            ..CommandCell::default()
+        };
+        trig.set_actions_for_game(XPLANE_GAME_SLUG, vec!["sim/weapons/fire_guns".into()]);
+        prog.set_cell(ModeSlot::M1, trig);
+        // Keyboard button on thr_btn_e -> conflicts with _joy_BUTN_use160
+        let mut btn_e = CommandCell {
+            button_id: "thr_btn_e".into(),
+            name: "Gear".into(),
+            keys: vec!["G".into()],
+            ..CommandCell::default()
+        };
+        btn_e.set_actions_for_game(
+            XPLANE_GAME_SLUG,
+            vec!["sim/flight_controls/landing_gear_toggle".into()],
+        );
+        prog.set_cell(ModeSlot::M1, btn_e);
+
+        let adapter = XPlaneAdapter;
+        let pre = adapter
+            .audit_with_sub_target(&prof, Some(&dir), Some("Cessna 172"))
+            .unwrap();
+        assert_eq!(pre.interface0_conflicts.len(), 1);
+        assert_eq!(pre.interface0_conflicts[0].button_id, "thr_btn_e");
+        assert!(pre
+            .native_hold_buttons
+            .iter()
+            .any(|h| h.button_id == "stick_trigger"));
+
+        // Inject into "Cessna 172" sub-target -> preserves spaces, updates both - Keys & - Joysticks,
+        // NEVER overwrites global X-Plane Keys.prf
+        let rep = adapter
+            .inject(
+                &prof,
+                None,
+                Some(&dir),
+                &GameExportOptions {
+                    sub_target: Some("Cessna 172".into()),
+                    activate_preset: true,
+                    create_backup: true,
+                    ..GameExportOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(rep
+            .output_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("control profiles/Cessna 172 - Keys.prf")));
+        assert!(!rep.preset_activated);
+        assert_eq!(fs::read_to_string(&global_keys).unwrap(), keys_content);
+
+        let updated_sub_joys = fs::read_to_string(&sub_joys).unwrap();
+        assert!(updated_sub_joys.contains("_joy_BUTN_use0 sim/weapons/fire_guns"));
+        assert!(updated_sub_joys.contains("_joy_BUTN_use160 sim/none/none"));
+
+        let post = adapter
+            .audit_with_sub_target(&prof, Some(&dir), Some("Cessna 172"))
+            .unwrap();
+        assert!(post.is_clean());
+
+        // Passing Joystick Settings as template_path with activate_preset=true NEVER overwrites X-Plane Keys.prf with joystick content
+        let _ = adapter
+            .inject(
+                &prof,
+                Some(&global_joys),
+                Some(&dir),
+                &GameExportOptions {
+                    activate_preset: true,
+                    ..GameExportOptions::default()
+                },
+            )
+            .unwrap();
+        let active_keys_after = fs::read_to_string(&global_keys).unwrap();
+        assert!(!active_keys_after.contains("_joy_BUTN_use"));
+        assert!(active_keys_after.contains("sim/flight_controls/landing_gear_toggle"));
+
+        // Sanitize path traversal in sub_target without stripping spaces
+        assert_eq!(
+            sanitize_xplane_sub_target("../../My Plane", "X56DeckXPlane"),
+            "____My Plane"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_lists_and_x56_xplane_dir_dedup() {
+        let base = std::env::temp_dir().join(format!(
+            "x56_xp_detect_{}_{}",
+            std::process::id(),
+            unix_timestamp_secs()
+        ));
+        let home = base.join("home");
+        let xp12_root = base.join("custom_xp12");
+        let xp12_prefs = xp12_root.join("Output/preferences");
+        let xp11_prefs = base.join("custom_xp11/Output/preferences");
+        fs::create_dir_all(home.join(".x-plane")).unwrap();
+        fs::create_dir_all(&xp12_prefs).unwrap();
+        fs::create_dir_all(&xp11_prefs).unwrap();
+        fs::write(
+            home.join(".x-plane/x-plane_install_12.txt"),
+            format!("{}\n\n", xp12_root.display()),
+        )
+        .unwrap();
+        fs::write(
+            home.join(".x-plane/x-plane_install_11.txt"),
+            format!("{}\n", base.join("custom_xp11").display()),
+        )
+        .unwrap();
+
+        let from_home = detect_xplane_installations_from(None, Some(&home), &[], &[]);
+        assert_eq!(from_home.len(), 2);
+        assert!(from_home.iter().any(|i| i.config_dir == xp12_prefs));
+        assert!(from_home.iter().any(|i| i.config_dir == xp11_prefs));
+
+        // X56_XPLANE_DIR pointing to root must not duplicate Output/preferences + root
+        let from_env = detect_xplane_installations_from(xp12_root.to_str(), None, &[], &[]);
+        assert_eq!(from_env.len(), 1);
+        assert_eq!(from_env[0].config_dir, xp12_prefs);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn crlf_preservation_overwrite_game_actions_and_export_backup() {
+        let crlf_prf = "I\r\n1005 Version\r\n\
+G <NONE> sim/flight_controls/landing_gear_toggle\r\n\
+_joy_unique_id0 VID_0738&PID_2221\r\n\
+_joy_BUTN_use0 sim/flight_controls/landing_gear_toggle\r\n";
+
+        let mut doc = XPlanePrfDocument::parse(crlf_prf).unwrap();
+        let chord = XPlaneKeyChord::from_x56_keys(&["LAlt".into(), "B".into()]).unwrap();
+        doc.set_command_key_binding("sim/flight_controls/speed_brakes_toggle", &chord)
+            .unwrap();
+        assert!(doc
+            .to_prf_text()
+            .contains("B ALT sim/flight_controls/speed_brakes_toggle\r\n"));
+
+        let mut prof = FullProfile::new("Overwrite Preserve");
+        let prog = prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        prog.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        let mut cell = CommandCell {
+            button_id: "stick_trigger".into(),
+            name: "Other Sim".into(),
+            ..CommandCell::default()
+        };
+        cell.set_actions_for_game("dcs", vec!["weapon_release".into()]);
+        prog.set_cell(ModeSlot::M1, cell);
+
+        // overwrite=false skips configured cell (using is_configured)
+        let imp_keep = import_xplane_into_profile(
+            &mut prof,
+            &doc,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(imp_keep.cells_skipped, 1);
+
+        // overwrite=true preserves dcs game_actions & switches mode to Keyboard
+        let imp_over = import_xplane_into_profile(
+            &mut prof,
+            &doc,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(imp_over.cells_imported, 1);
+        let prog_after = prof.programming.as_ref().unwrap();
+        assert!(!prog_after.is_native_button("stick_trigger"));
+        let cell_after = prog_after.get_cell(ModeSlot::M1, "stick_trigger").unwrap();
+        assert_eq!(cell_after.actions_for_game("dcs"), vec!["weapon_release"]);
+        assert_eq!(
+            cell_after.actions_for_game(XPLANE_GAME_SLUG),
+            vec!["sim/flight_controls/landing_gear_toggle"]
+        );
+
+        // export_to_file respects opts.create_backup
+        let tmp = std::env::temp_dir().join(format!(
+            "x56_xp_export_bak_{}_{}",
+            std::process::id(),
+            unix_timestamp_secs()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let out_file = tmp.join("out.prf");
+        fs::write(&out_file, "old").unwrap();
+
+        let adapter = XPlaneAdapter;
+        let no_bak = adapter
+            .export_to_file(
+                &prof,
+                None,
+                &out_file,
+                &GameExportOptions {
+                    create_backup: false,
+                    ..GameExportOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(no_bak.backup_path.is_none());
+
+        let with_bak = adapter
+            .export_to_file(
+                &prof,
+                None,
+                &out_file,
+                &GameExportOptions {
+                    create_backup: true,
+                    ..GameExportOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(with_bak.backup_path.as_ref().is_some_and(|p| p.is_file()));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn builtin_xplane_template_has_valid_three_token_syntax_and_no_bogus_33() {
+        assert!(!BUILTIN_XPLANE_TEMPLATE_PRF.contains("F <NONE> <NONE>"));
+        assert!(BUILTIN_XPLANE_TEMPLATE_PRF.contains("F <NONE> sim/flight_controls/flaps_down"));
+        assert!(!BUILTIN_XPLANE_TEMPLATE_PRF.contains("_joy_BUTN_use33"));
+        let doc = XPlanePrfDocument::builtin_template().unwrap();
+        let flaps = doc
+            .key_bindings
+            .get("sim/flight_controls/flaps_down")
+            .unwrap();
+        assert!(!flaps[0].four_token);
     }
 }

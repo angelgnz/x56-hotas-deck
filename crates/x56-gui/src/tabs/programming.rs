@@ -5,9 +5,9 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, Key, RichText, Stroke, Ui, Vec2};
 use x56_core::{
-    catalog_for_device, ButtonDescriptor, ButtonMonitor, CommandCell, DeviceKind, GameId,
-    LiveButtonsSnapshot, MacroStep, ModeSlot, ProgrammingProfile, TestTriggerStatus,
-    TriggeredCommandEvent,
+    catalog_for_device, BindingMode, ButtonDescriptor, ButtonMonitor, CommandCell, DeviceKind,
+    GameId, LiveButtonsSnapshot, MacroStep, ModeSlot, NativeBindingError, ProgrammingProfile,
+    TestTriggerStatus, TriggeredCommandEvent,
 };
 
 use crate::curve_math::LiveInputPoller;
@@ -62,8 +62,10 @@ pub struct ProgrammingTab {
     pub editing_button_id: Option<String>,
     pub pending_keys: Vec<String>,
     pub pending_name: String,
-    pub pending_ed_actions: String,
+    pub pending_game_actions: String,
+    pub pending_binding_mode: BindingMode,
     pub active_game: GameId,
+    profile_mutated: bool,
     pub hovered_button_id: Option<String>,
     pub show_test_window: bool,
     pub test_log: Vec<TriggeredCommandEvent>,
@@ -149,7 +151,7 @@ impl InteractionMap<'_> {
         } else {
             self.profile
                 .get_cell(self.mode, id)
-                .is_some_and(|c| c.is_assigned())
+                .is_some_and(|c| c.is_configured())
         }
     }
 
@@ -210,8 +212,10 @@ impl ProgrammingTab {
             editing_button_id: None,
             pending_keys: Vec::new(),
             pending_name: String::new(),
-            pending_ed_actions: String::new(),
+            pending_game_actions: String::new(),
+            pending_binding_mode: BindingMode::Keyboard,
             active_game: GameId::EliteDangerous,
+            profile_mutated: false,
             hovered_button_id: None,
             show_test_window: false,
             test_log: Vec::new(),
@@ -241,11 +245,39 @@ impl ProgrammingTab {
     pub fn load_programming_profile(&mut self, prof: ProgrammingProfile, monitor: &ButtonMonitor) {
         self.profile = prof;
         monitor.set_profile(self.profile.clone());
+        self.reset_editing_state();
+        self.status_message = None;
+    }
+
+    /// Clears the transient state of the inline editor (opened cell, captured keys and mode).
+    pub(crate) fn reset_editing_state(&mut self) {
         self.editing_button_id = None;
         self.pending_keys.clear();
         self.pending_name.clear();
-        self.pending_ed_actions.clear();
-        self.status_message = None;
+        self.pending_game_actions.clear();
+        self.pending_binding_mode = BindingMode::Keyboard;
+    }
+
+    /// Returns and clears whether the programming profile was mutated since the last check.
+    pub fn take_profile_mutated(&mut self) -> bool {
+        std::mem::take(&mut self.profile_mutated)
+    }
+
+    /// Clears a button's assignment in `mode`, removing its global binding mode override only
+    /// when no other `ModeSlot` still has a configured cell for that button.
+    pub(crate) fn clear_button_in_mode(&mut self, mode: ModeSlot, button_id: &str) {
+        self.profile.remove_cell(mode, button_id);
+        let configured_elsewhere = ModeSlot::ALL.into_iter().any(|slot| {
+            slot != mode
+                && self
+                    .profile
+                    .get_cell(slot, button_id)
+                    .is_some_and(CommandCell::is_configured)
+        });
+        if !configured_elsewhere {
+            self.profile.remove_binding_mode(button_id);
+        }
+        self.profile_mutated = true;
     }
 
     /// Returns a copy of the active programming profile.
@@ -260,8 +292,9 @@ impl ProgrammingTab {
 
         let snapshot = monitor.snapshot();
 
-        if self.follow_hardware_mode {
+        if self.follow_hardware_mode && self.selected_mode != snapshot.active_mode {
             self.selected_mode = snapshot.active_mode;
+            self.reset_editing_state();
         }
 
         self.update_live_detection_state(&snapshot);
@@ -512,7 +545,10 @@ impl ProgrammingTab {
 
     /// Captures live keyboard presses for the mapping cell currently being edited.
     fn handle_live_key_capture(&mut self, ui: &mut Ui) {
-        if self.editing_button_id.is_none() || ui.ctx().egui_wants_keyboard_input() {
+        if self.editing_button_id.is_none()
+            || self.pending_binding_mode == BindingMode::Joystick
+            || ui.ctx().egui_wants_keyboard_input()
+        {
             return;
         }
 
@@ -642,7 +678,7 @@ impl ProgrammingTab {
                     && !is_stick
                 {
                     self.selected_device = DeviceKind::Stick;
-                    self.editing_button_id = None;
+                    self.reset_editing_state();
                     self.hovered_button_id = None;
                 }
 
@@ -652,7 +688,7 @@ impl ProgrammingTab {
                     && !is_throttle
                 {
                     self.selected_device = DeviceKind::Throttle;
-                    self.editing_button_id = None;
+                    self.reset_editing_state();
                     self.hovered_button_id = None;
                 }
 
@@ -949,8 +985,21 @@ impl ProgrammingTab {
                         let (mapped_str, is_assigned) = if let Some(cell) =
                             self.profile.get_cell(self.selected_mode, node.id)
                         {
-                            if cell.is_assigned() {
-                                (format!("{} [{}]", cell.name, cell.keys_display()), true)
+                            if cell.is_configured() {
+                                let game_acts = cell.actions_for_game(self.active_game.slug());
+                                let detail = if self.profile.is_native_button(node.id) {
+                                    let badge = x56_core::t!("prog-card-native-badge");
+                                    if !game_acts.is_empty() {
+                                        format!("{badge} · {}", game_acts.join(", "))
+                                    } else if cell.is_assigned() {
+                                        format!("{badge} · {}", cell.keys_display())
+                                    } else {
+                                        badge
+                                    }
+                                } else {
+                                    cell.keys_display()
+                                };
+                                (format!("{} [{}]", cell.name, detail), true)
                             } else {
                                 (unassigned_label(), false)
                             }
@@ -1008,21 +1057,22 @@ impl ProgrammingTab {
                     } else {
                         self.search_query = pin_id.clone();
                         self.editing_button_id = Some(pin_id.clone());
+                        self.pending_binding_mode = self.profile.binding_mode_for(&pin_id);
                         if let Some(cell) = self.profile.get_cell(self.selected_mode, &pin_id) {
-                            if cell.is_assigned() {
+                            if cell.is_configured() {
                                 self.pending_name = cell.name.clone();
                                 self.pending_keys = cell.keys.clone();
-                                self.pending_ed_actions =
+                                self.pending_game_actions =
                                     cell.actions_for_game(self.active_game.slug()).join(", ");
                             } else {
                                 self.pending_name.clear();
                                 self.pending_keys.clear();
-                                self.pending_ed_actions.clear();
+                                self.pending_game_actions.clear();
                             }
                         } else {
                             self.pending_name.clear();
                             self.pending_keys.clear();
-                            self.pending_ed_actions.clear();
+                            self.pending_game_actions.clear();
                         }
                     }
                 }
@@ -2561,6 +2611,10 @@ impl ProgrammingTab {
                         } else {
                             self.macro_name_draft.trim().to_string()
                         };
+                        // Macros always emit keyboard keys, so a native binding cannot remain.
+                        let was_native = self.profile.is_native_button(&button_id);
+                        self.profile
+                            .set_binding_mode(button_id.as_str(), BindingMode::Keyboard);
                         let existing_cell = self.profile.get_cell(self.selected_mode, &button_id);
                         let existing_ed_actions = existing_cell
                             .map(|c| c.ed_actions.clone())
@@ -2577,6 +2631,7 @@ impl ProgrammingTab {
                             game_actions: existing_game_actions,
                         };
                         self.profile.set_cell(self.selected_mode, cell);
+                        self.profile_mutated = true;
                         monitor.set_profile(self.profile.clone());
 
                         self.is_recording_macro = false;
@@ -2584,10 +2639,17 @@ impl ProgrammingTab {
                         self.recorded_steps.clear();
                         self.last_record_instant = None;
                         self.macro_name_draft.clear();
-                        self.status_message = Some((
-                            format!("{} {btn_label}", x56_core::t!("prog-macro-saved-msg")),
-                            false,
-                        ));
+                        let saved_msg =
+                            format!("{} {btn_label}", x56_core::t!("prog-macro-saved-msg"));
+                        let status = if was_native {
+                            format!(
+                                "{saved_msg} · {}",
+                                x56_core::t!("prog-macro-forced-keyboard")
+                            )
+                        } else {
+                            saved_msg
+                        };
+                        self.status_message = Some((status, false));
                     }
                 }
 
@@ -2634,7 +2696,7 @@ impl ProgrammingTab {
                 .filter(|b| {
                     self.profile
                         .get_cell(self.selected_mode, &b.id)
-                        .is_some_and(|c| c.is_assigned())
+                        .is_some_and(|c| c.is_configured())
                 })
                 .count();
             let assigned_str = assigned_count.to_string();
@@ -2694,12 +2756,22 @@ impl ProgrammingTab {
                     let matches_label =
                         btn.label.to_lowercase().contains(&q) || loc_name.contains(&q);
                     let matches_code = format!("{:#06x}", btn.evdev_code).contains(&q);
+                    let is_native = self.profile.is_native_button(&btn.id);
+                    let native_badge_lc = x56_core::t!("prog-card-native-badge").to_lowercase();
                     let matches_assigned = self
                         .profile
                         .get_cell(self.selected_mode, &btn.id)
                         .is_some_and(|c| {
                             c.name.to_lowercase().contains(&q)
                                 || c.keys_display().to_lowercase().contains(&q)
+                                || c.game_actions
+                                    .values()
+                                    .flatten()
+                                    .any(|a| a.to_lowercase().contains(&q))
+                                || c.ed_actions.iter().any(|a| a.to_lowercase().contains(&q))
+                                || (is_native
+                                    && c.is_configured()
+                                    && ("joy".contains(&q) || native_badge_lc.contains(&q)))
                         });
                     if !matches_id && !matches_label && !matches_code && !matches_assigned {
                         return false;
@@ -2787,6 +2859,7 @@ impl ProgrammingTab {
         let is_hovered = self.hovered_button_id.as_deref() == Some(&btn.id);
 
         let cell_opt = self.profile.get_cell(self.selected_mode, &btn.id).cloned();
+        let is_native = self.profile.is_native_button(&btn.id);
 
         if is_editing {
             let act = theme::accent(ui);
@@ -2842,8 +2915,10 @@ impl ProgrammingTab {
 
                     ui.add_space(SPACE_XS);
 
-                    if let Some(c) = cell_opt.as_ref().filter(|c| c.is_assigned()) {
-                        if c.is_sequence() {
+                    if let Some(c) = cell_opt.as_ref().filter(|c| c.is_configured()) {
+                        if is_native {
+                            native_badge(ui, &x56_core::t!("prog-card-native-badge"));
+                        } else if c.is_sequence() {
                             for step in c.steps.iter().take(3) {
                                 theme::keycap(ui, &step.keys_display());
                             }
@@ -2895,6 +2970,20 @@ impl ProgrammingTab {
                                 .monospace(),
                             );
                         }
+
+                        // A native button may keep keyboard keys as a fallback; show them
+                        // as inactive output rather than the primary binding.
+                        if is_native && c.is_assigned() {
+                            let fallback = c.keys_display();
+                            ui.label(
+                                RichText::new(x56_core::t!(
+                                    "prog-card-native-fallback",
+                                    "keys" => &fallback
+                                ))
+                                .color(COLOR_TEXT_MUTED)
+                                .size(FONT_META),
+                            );
+                        }
                     } else {
                         ui.label(
                             RichText::new(unassigned_label())
@@ -2906,12 +2995,12 @@ impl ProgrammingTab {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(SPACE_XS, SPACE_XS);
 
-                        if cell_opt.as_ref().is_some_and(|c| c.is_assigned())
+                        if cell_opt.as_ref().is_some_and(|c| c.is_configured())
                             && theme::ghost_button(ui, icons::X)
                                 .on_hover_text(x56_core::t!("prog-card-clear-tooltip"))
                                 .clicked()
                         {
-                            self.profile.remove_cell(self.selected_mode, &btn.id);
+                            self.clear_button_in_mode(self.selected_mode, &btn.id);
                             monitor.set_profile(self.profile.clone());
                             self.status_message = Some((
                                 x56_core::t!("prog-card-cleared-msg", "label" => &btn_label),
@@ -2931,33 +3020,42 @@ impl ProgrammingTab {
                                     self.macro_name_draft = c.name.clone();
                                     self.recorded_steps = c.steps.clone();
                                     self.last_record_instant = None;
-                                    self.editing_button_id = None;
-                                } else if c.is_assigned() {
+                                    self.reset_editing_state();
+                                } else if c.is_configured() {
                                     self.editing_button_id = Some(btn.id.clone());
+                                    self.pending_binding_mode =
+                                        self.profile.binding_mode_for(&btn.id);
                                     self.pending_name = c.name.clone();
                                     self.pending_keys = c.keys.clone();
-                                    self.pending_ed_actions =
+                                    self.pending_game_actions =
                                         c.actions_for_game(self.active_game.slug()).join(", ");
                                 } else {
                                     self.editing_button_id = Some(btn.id.clone());
+                                    self.pending_binding_mode =
+                                        self.profile.binding_mode_for(&btn.id);
                                     self.pending_name.clear();
                                     self.pending_keys.clear();
-                                    self.pending_ed_actions.clear();
+                                    self.pending_game_actions.clear();
                                 }
                             } else {
                                 self.editing_button_id = Some(btn.id.clone());
+                                self.pending_binding_mode = self.profile.binding_mode_for(&btn.id);
                                 self.pending_name.clear();
                                 self.pending_keys.clear();
-                                self.pending_ed_actions.clear();
+                                self.pending_game_actions.clear();
                             }
                         }
 
-                        if cell_opt.as_ref().is_some_and(|c| c.is_assigned())
+                        if cell_opt.as_ref().is_some_and(|c| c.is_configured())
                             && theme::secondary_button(ui, &x56_core::t!("prog-card-test"))
                                 .on_hover_text(x56_core::t!("prog-card-test-tooltip"))
                                 .clicked()
                         {
-                            if let Some(c) = cell_opt.as_ref().filter(|c| c.is_assigned()) {
+                            if is_native {
+                                self.status_message =
+                                    Some((x56_core::t!("prog-card-test-native"), false));
+                            } else if let Some(c) = cell_opt.as_ref().filter(|c| c.is_configured())
+                            {
                                 match monitor.test_cell(c) {
                                     TestTriggerStatus::Emitted => {
                                         let keys = c.keys_display();
@@ -2987,6 +3085,10 @@ impl ProgrammingTab {
                                             true,
                                         ));
                                     }
+                                    TestTriggerStatus::NativeBinding => {
+                                        self.status_message =
+                                            Some((x56_core::t!("prog-card-test-native"), false));
+                                    }
                                 }
                             }
                         }
@@ -3008,6 +3110,7 @@ impl ProgrammingTab {
     ) {
         let card_w = ui.available_width();
         let btn_label = localized_node_name_by_id(&btn.id, btn.label);
+        let is_native = self.pending_binding_mode == BindingMode::Joystick;
 
         ui.vertical(|ui| {
             ui.horizontal_wrapped(|ui| {
@@ -3023,37 +3126,93 @@ impl ProgrammingTab {
                 ui.add_space(SPACE_SM);
                 let act_col = theme::accent(ui).solid;
                 theme::status_dot(ui, act_col, 6.0);
-                ui.label(
-                    RichText::new(x56_core::t!("prog-editor-capturing"))
-                        .color(act_col)
-                        .size(FONT_META),
-                );
+                let status = if is_native {
+                    x56_core::t!("prog-editor-mode-native")
+                } else {
+                    x56_core::t!("prog-editor-capturing")
+                };
+                ui.label(RichText::new(status).color(act_col).size(FONT_META));
             });
 
             ui.add_space(SPACE_XS);
 
+            // Binding mode: keyboard emission or native joystick binding.
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(SPACE_XS, SPACE_XS);
                 ui.label(
-                    RichText::new(x56_core::t!("prog-editor-keys"))
+                    RichText::new(x56_core::t!("prog-editor-binding-mode"))
                         .color(COLOR_TEXT_MUTED)
                         .size(FONT_META),
                 );
-                if self.pending_keys.is_empty() {
-                    ui.label(
-                        RichText::new(x56_core::t!("prog-editor-capture-hint"))
-                            .color(COLOR_TEXT_SECONDARY)
-                            .size(FONT_SMALL),
-                    );
-                } else {
-                    for key in &self.pending_keys {
-                        theme::keycap(ui, key);
-                    }
-                    if theme::ghost_button(ui, &x56_core::t!("prog-clear")).clicked() {
-                        self.pending_keys.clear();
-                    }
+
+                let keyboard_selected = self.pending_binding_mode == BindingMode::Keyboard;
+                if theme::segmented_button(
+                    ui,
+                    &x56_core::t!("prog-editor-mode-keyboard"),
+                    keyboard_selected,
+                )
+                .clicked()
+                {
+                    self.pending_binding_mode = BindingMode::Keyboard;
+                }
+
+                let native_available = self.active_game == GameId::EliteDangerous;
+                let native_resp = ui
+                    .add_enabled_ui(native_available, |ui| {
+                        theme::segmented_button(
+                            ui,
+                            &x56_core::t!("prog-editor-mode-native"),
+                            !keyboard_selected,
+                        )
+                    })
+                    .inner;
+
+                if !native_available {
+                    native_resp.on_disabled_hover_text(x56_core::t!("prog-native-requires-ed"));
+                } else if native_resp.clicked() {
+                    self.pending_binding_mode = BindingMode::Joystick;
                 }
             });
+
+            ui.add_space(SPACE_XS);
+
+            if self.pending_binding_mode == BindingMode::Joystick {
+                ui.label(
+                    RichText::new(x56_core::t!("prog-editor-native-hint"))
+                        .color(COLOR_TEXT_SECONDARY)
+                        .size(FONT_SMALL),
+                );
+                if self.pending_game_actions.trim().is_empty() {
+                    ui.label(
+                        RichText::new(x56_core::t!("prog-editor-native-needs-actions"))
+                            .color(COLOR_WARNING)
+                            .size(FONT_SMALL),
+                    );
+                }
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(SPACE_XS, SPACE_XS);
+                    ui.label(
+                        RichText::new(x56_core::t!("prog-editor-keys"))
+                            .color(COLOR_TEXT_MUTED)
+                            .size(FONT_META),
+                    );
+                    if self.pending_keys.is_empty() {
+                        ui.label(
+                            RichText::new(x56_core::t!("prog-editor-capture-hint"))
+                                .color(COLOR_TEXT_SECONDARY)
+                                .size(FONT_SMALL),
+                        );
+                    } else {
+                        for key in &self.pending_keys {
+                            theme::keycap(ui, key);
+                        }
+                        if theme::ghost_button(ui, &x56_core::t!("prog-clear")).clicked() {
+                            self.pending_keys.clear();
+                        }
+                    }
+                });
+            }
 
             ui.add_space(SPACE_XS);
 
@@ -3078,60 +3237,169 @@ impl ProgrammingTab {
                         .size(FONT_META),
                 );
                 let ed_w = (card_w - 100.0).clamp(110.0, 200.0);
+                let actions_hint = if self.active_game == GameId::EliteDangerous {
+                    x56_core::t!("prog-editor-ed-actions-hint")
+                } else {
+                    x56_core::t!("prog-editor-game-actions-hint", "code" => game_code)
+                };
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.pending_ed_actions)
+                    egui::TextEdit::singleline(&mut self.pending_game_actions)
                         .desired_width(ed_w)
-                        .hint_text(x56_core::t!("prog-editor-ed-actions-hint")),
+                        .hint_text(actions_hint),
                 );
 
-                if theme::primary_button(ui, &x56_core::t!("prog-editor-confirm")).clicked() {
+                // A native binding requires game actions; a keyboard binding requires at least one key.
+                let missing_native_actions = self.pending_binding_mode == BindingMode::Joystick
+                    && self.pending_game_actions.trim().is_empty();
+                let missing_keyboard_keys = self.pending_binding_mode == BindingMode::Keyboard
+                    && self.pending_keys.is_empty();
+                let can_confirm = !missing_native_actions && !missing_keyboard_keys;
+                let confirm_resp = ui
+                    .add_enabled_ui(can_confirm, |ui| {
+                        theme::primary_button(ui, &x56_core::t!("prog-editor-confirm"))
+                    })
+                    .inner;
+                let confirm_resp = if missing_native_actions {
+                    confirm_resp.on_disabled_hover_text(x56_core::t!(
+                        "prog-editor-native-needs-actions"
+                    ))
+                } else if missing_keyboard_keys {
+                    confirm_resp.on_disabled_hover_text(x56_core::t!("prog-editor-keys-required"))
+                } else {
+                    confirm_resp
+                };
+                let confirm_clicked = confirm_resp.clicked();
+
+                if confirm_clicked {
                     let name_final = if self.pending_name.trim().is_empty() {
                         btn_label.clone()
                     } else {
                         self.pending_name.trim().to_string()
                     };
                     let parsed_actions: Vec<String> = self
-                        .pending_ed_actions
+                        .pending_game_actions
                         .split(',')
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(String::from)
                         .collect();
 
-                    let existing_game_actions = self
-                        .profile
-                        .get_cell(self.selected_mode, &btn.id)
+                    let existing_cell = self.profile.get_cell(self.selected_mode, &btn.id);
+                    let existing_ed_actions = existing_cell
+                        .map(|c| c.ed_actions.clone())
+                        .unwrap_or_default();
+                    let existing_game_actions = existing_cell
                         .map(|c| c.game_actions.clone())
                         .unwrap_or_default();
 
-                    let mut cell = CommandCell {
-                        button_id: btn.id.clone(),
-                        name: name_final,
-                        keys: self.pending_keys.clone(),
-                        steps: Vec::new(),
-                        ed_actions: Vec::new(),
-                        game_actions: existing_game_actions,
-                    };
-                    cell.set_actions_for_game(self.active_game.slug(), parsed_actions);
+                    match self.pending_binding_mode {
+                        BindingMode::Joystick => {
+                            if parsed_actions.is_empty() {
+                                self.status_message =
+                                    Some((x56_core::t!("prog-editor-native-needs-actions"), true));
+                            } else {
+                                let mut cell = CommandCell {
+                                    button_id: btn.id.clone(),
+                                    name: name_final,
+                                    keys: Vec::new(),
+                                    steps: Vec::new(),
+                                    ed_actions: existing_ed_actions,
+                                    game_actions: existing_game_actions,
+                                };
+                                cell.set_actions_for_game(self.active_game.slug(), parsed_actions);
 
-                    self.profile.set_cell(self.selected_mode, cell);
-                    monitor.set_profile(self.profile.clone());
-                    self.status_message = Some((
-                        x56_core::t!("prog-editor-confirmed-msg", "label" => &btn_label),
-                        false,
-                    ));
+                                // Validate on a copy so a rejected native binding does not
+                                // leave the profile in an inconsistent state.
+                                let mut candidate = self.profile.clone();
+                                candidate.set_cell(self.selected_mode, cell);
+                                candidate.set_binding_mode(btn.id.as_str(), BindingMode::Joystick);
+                                match candidate.native_binding_actions_for_game(
+                                    btn.id.as_str(),
+                                    self.active_game.slug(),
+                                ) {
+                                    Ok(_) => {
+                                        self.profile = candidate;
+                                        self.profile_mutated = true;
+                                        monitor.set_profile(self.profile.clone());
+                                        self.status_message = Some((
+                                            x56_core::t!(
+                                                "prog-editor-confirmed-msg",
+                                                "label" => &btn_label
+                                            ),
+                                            false,
+                                        ));
+                                        self.reset_editing_state();
+                                    }
+                                    Err(err) => {
+                                        let err_msg = match err {
+                                            NativeBindingError::WithoutActions { button_id } => {
+                                                x56_core::t!(
+                                                    "prog-editor-native-without-actions",
+                                                    "button" => button_id.as_str()
+                                                )
+                                            }
+                                            NativeBindingError::Divergent { button_id, modes } => {
+                                                let detail = modes
+                                                    .iter()
+                                                    .map(|(mode, actions)| {
+                                                        format!(
+                                                            "{}={}",
+                                                            mode.as_str(),
+                                                            actions.join(", ")
+                                                        )
+                                                    })
+                                                    .collect::<Vec<_>>()
+                                                    .join(" · ");
+                                                x56_core::t!(
+                                                    "prog-editor-native-divergent",
+                                                    "button" => button_id.as_str(),
+                                                    "detail" => detail.as_str()
+                                                )
+                                            }
+                                        };
+                                        self.status_message = Some((
+                                            x56_core::t!(
+                                                "prog-editor-native-invalid",
+                                                "error" => err_msg.as_str()
+                                            ),
+                                            true,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        BindingMode::Keyboard => {
+                            if self.pending_keys.is_empty() {
+                                self.status_message =
+                                    Some((x56_core::t!("prog-editor-keys-required"), true));
+                            } else {
+                                let mut cell = CommandCell {
+                                    button_id: btn.id.clone(),
+                                    name: name_final,
+                                    keys: self.pending_keys.clone(),
+                                    steps: Vec::new(),
+                                    ed_actions: existing_ed_actions,
+                                    game_actions: existing_game_actions,
+                                };
+                                cell.set_actions_for_game(self.active_game.slug(), parsed_actions);
 
-                    self.editing_button_id = None;
-                    self.pending_keys.clear();
-                    self.pending_name.clear();
-                    self.pending_ed_actions.clear();
+                                self.profile.set_cell(self.selected_mode, cell);
+                                self.profile
+                                    .set_binding_mode(btn.id.as_str(), BindingMode::Keyboard);
+                                self.profile_mutated = true;
+                                monitor.set_profile(self.profile.clone());
+                                self.status_message = Some((
+                                    x56_core::t!("prog-editor-confirmed-msg", "label" => &btn_label),
+                                    false,
+                                ));
+                                self.reset_editing_state();
+                            }
+                        }
+                    }
                 }
 
                 if theme::ghost_button(ui, &x56_core::t!("prog-editor-cancel")).clicked() {
-                    self.editing_button_id = None;
-                    self.pending_keys.clear();
-                    self.pending_name.clear();
-                    self.pending_ed_actions.clear();
+                    self.reset_editing_state();
                 }
             });
         });
@@ -3327,6 +3595,24 @@ fn short_view_label(full: &str) -> String {
 fn unassigned_label() -> String {
     let raw = x56_core::t!("prog-unassigned-suggestion", "key" => "", "action" => "");
     raw.split(" — ").next().unwrap_or(&raw).trim().to_string()
+}
+
+/// Small accent-tinted badge used to mark buttons bound natively by the simulator.
+fn native_badge(ui: &mut Ui, text: &str) {
+    let act = theme::accent(ui);
+    egui::Frame::new()
+        .fill(act.soft)
+        .stroke(Stroke::new(1.0, act.border))
+        .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .color(act.solid)
+                    .size(FONT_META)
+                    .monospace(),
+            );
+        });
 }
 
 pub(crate) struct ControlMeta {
@@ -4178,5 +4464,46 @@ mod tests {
         assert!(tab.matches_category("thr_sld"));
         assert!(!tab.matches_category("stick_flying"));
         assert!(!tab.matches_category("stick_trigger"));
+    }
+
+    #[test]
+    fn clear_preserves_global_binding_mode_while_other_modes_remain_configured() {
+        let mut tab = ProgrammingTab::default();
+        tab.profile
+            .set_binding_mode("stick_trigger", BindingMode::Joystick);
+
+        let mut cell_m1 = CommandCell {
+            button_id: "stick_trigger".to_string(),
+            name: "Primary Fire".to_string(),
+            ..Default::default()
+        };
+        cell_m1.set_actions_for_game("elite_dangerous", vec!["PrimaryFire".to_string()]);
+        let cell_m2 = cell_m1.clone();
+
+        tab.profile.set_cell(ModeSlot::M1, cell_m1);
+        tab.profile.set_cell(ModeSlot::M2, cell_m2);
+
+        // Clearing M1 must NOT strip the global Joystick binding mode because M2 still uses it.
+        tab.clear_button_in_mode(ModeSlot::M1, "stick_trigger");
+        assert!(tab
+            .profile
+            .get_cell(ModeSlot::M1, "stick_trigger")
+            .is_none());
+        assert_eq!(
+            tab.profile.binding_mode_for("stick_trigger"),
+            BindingMode::Joystick
+        );
+        assert!(tab.take_profile_mutated());
+
+        // Clearing the last remaining mode (M2) removes the global override.
+        tab.clear_button_in_mode(ModeSlot::M2, "stick_trigger");
+        assert!(tab
+            .profile
+            .get_cell(ModeSlot::M2, "stick_trigger")
+            .is_none());
+        assert_eq!(
+            tab.profile.binding_mode_for("stick_trigger"),
+            BindingMode::Keyboard
+        );
     }
 }

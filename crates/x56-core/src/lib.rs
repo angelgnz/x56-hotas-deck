@@ -26,9 +26,9 @@ pub use games::war_thunder;
 pub use games::xplane;
 
 pub use buttons::{
-    all_button_descriptors, catalog_for_device, detect_current_mode, ButtonDescriptor,
+    all_button_descriptors, catalog_for_device, detect_current_mode, BindingMode, ButtonDescriptor,
     ButtonMonitor, CommandCell, LiveButtonsSnapshot, MacroStep, ModeBindings, ModeSlot,
-    ProgrammingProfile, TestTriggerStatus, TriggeredCommandEvent,
+    NativeBindingError, ProgrammingProfile, TestTriggerStatus, TriggeredCommandEvent,
 };
 pub use calibrate::{Calibrator, HallCalibrationResult};
 pub use doctor::{CheckStatus, Doctor, DoctorCheck, DoctorReport};

@@ -4,7 +4,8 @@
 //! Los índices de botón siguen el mapa `JSIOCGBTNMAP` real del X56:
 //! índices `0..15` -> `0x120 + idx`, índices `16..35` -> `0x2c0 + (idx - 16)`.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -317,6 +318,69 @@ pub fn all_button_descriptors() -> Vec<ButtonDescriptor> {
 // Celdas y perfiles de programación
 // ---------------------------------------------------------------------------
 
+/// Modo de resolución de un botón: teclado virtual (`uinput`) o binding nativo del simulador.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingMode {
+    /// El botón se resuelve emitiendo teclas por `/dev/uinput` (comportamiento clásico).
+    #[default]
+    Keyboard,
+    /// El botón se deja libre para que el simulador lo lea por Interfaz 0 (binding nativo).
+    Joystick,
+}
+
+impl BindingMode {
+    /// Nombre corto del modo de binding (`keyboard` / `joystick`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Keyboard => "keyboard",
+            Self::Joystick => "joystick",
+        }
+    }
+}
+
+/// `true` si el modo de binding es el valor por defecto (`Keyboard`); usado por serde.
+fn binding_mode_is_keyboard(mode: &BindingMode) -> bool {
+    *mode == BindingMode::Keyboard
+}
+
+/// Error de validación de un botón configurado en modo de binding nativo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeBindingError {
+    /// El botón es nativo pero no tiene ninguna acción de juego vinculada.
+    WithoutActions { button_id: String },
+    /// Las acciones declaradas difieren entre los modos que las definen.
+    Divergent {
+        button_id: String,
+        modes: Vec<(ModeSlot, Vec<String>)>,
+    },
+}
+
+impl fmt::Display for NativeBindingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WithoutActions { button_id } => {
+                write!(f, "native button '{button_id}' has no linked game actions")
+            }
+            Self::Divergent { button_id, modes } => {
+                let detail = modes
+                    .iter()
+                    .map(|(mode, actions)| format!("{}={actions:?}", mode.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                write!(
+                    f,
+                    "native button '{button_id}' has divergent actions across modes: {detail}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for NativeBindingError {}
+
 /// Paso individual dentro de una secuencia de macro programada.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MacroStep {
@@ -345,12 +409,15 @@ pub struct CommandCell {
     /// Teclas a emitir, en orden de pulsación (p. ej. `["Ctrl", "G"]`).
     #[serde(default)]
     pub keys: Vec<String>,
+    /// Acciones XML de Elite Dangerous vinculadas a esta celda (legado; usar `game_actions`).
+    ///
+    /// Debe declararse antes de `steps`: `toml` serializa `steps` como array de tablas
+    /// (`[[...steps]]`) y cualquier valor simple posterior provocaría `ValueAfterTable`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ed_actions: Vec<String>,
     /// Secuencia ordenada de pasos de macro con pausas entre sí.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<MacroStep>,
-    /// Acciones XML de Elite Dangerous vinculadas a esta celda (legado; usar `game_actions`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ed_actions: Vec<String>,
     /// Acciones nativas vinculadas por simulador (clave = slug del simulador, ej. `"elite_dangerous"`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_actions: BTreeMap<String, Vec<String>>,
@@ -410,9 +477,19 @@ impl CommandCell {
         !self.keys.is_empty() || self.steps.iter().any(|s| !s.keys.is_empty())
     }
 
+    /// Indica si la celda tiene teclas, pasos o acciones de juego vinculadas (incluye nativas).
+    pub fn is_configured(&self) -> bool {
+        self.is_assigned()
+            || self
+                .game_actions
+                .values()
+                .any(|actions| actions.iter().any(|a| !a.trim().is_empty()))
+            || self.ed_actions.iter().any(|a| !a.trim().is_empty())
+    }
+
     /// Indica si la celda representa una secuencia de macro multi-paso.
     pub fn is_sequence(&self) -> bool {
-        !self.steps.is_empty()
+        self.steps.iter().any(|s| !s.keys.is_empty())
     }
 
     /// Representación legible de las teclas o pasos asignados.
@@ -480,6 +557,12 @@ impl ModeBindings {
 /// Perfil de programación: asignaciones por cada posición del selector de modo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProgrammingProfile {
+    /// Modo de binding por defecto para los botones sin override explícito.
+    #[serde(default, skip_serializing_if = "binding_mode_is_keyboard")]
+    pub default_binding_mode: BindingMode,
+    /// Overrides de modo de binding por `button_id` (globales a M1/M2/S1).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub binding_mode_overrides: BTreeMap<String, BindingMode>,
     #[serde(default)]
     pub m1: ModeBindings,
     #[serde(default)]
@@ -489,6 +572,128 @@ pub struct ProgrammingProfile {
 }
 
 impl ProgrammingProfile {
+    /// Modo de binding efectivo de un botón (override o valor por defecto).
+    pub fn binding_mode_for(&self, button_id: &str) -> BindingMode {
+        self.binding_mode_overrides
+            .get(button_id)
+            .copied()
+            .unwrap_or(self.default_binding_mode)
+    }
+
+    /// Fija el modo de binding de un botón, canonicalizando contra el valor por defecto:
+    /// si el modo pedido coincide con `default_binding_mode` se elimina el override.
+    pub fn set_binding_mode(&mut self, button_id: impl Into<String>, mode: BindingMode) {
+        let button_id = button_id.into();
+        if mode == self.default_binding_mode {
+            self.binding_mode_overrides.remove(&button_id);
+        } else {
+            self.binding_mode_overrides.insert(button_id, mode);
+        }
+    }
+
+    /// Elimina el override de un botón, dejando que use el modo por defecto.
+    pub fn remove_binding_mode(&mut self, button_id: &str) {
+        self.binding_mode_overrides.remove(button_id);
+    }
+
+    /// Indica si el botón usa binding nativo del simulador.
+    pub fn is_native_button(&self, button_id: &str) -> bool {
+        self.binding_mode_for(button_id) == BindingMode::Joystick
+    }
+
+    /// Botones configurados (alguna celda [`CommandCell::is_configured`]) cuyo modo efectivo
+    /// es [`BindingMode::Joystick`].
+    pub fn configured_native_buttons(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for mode in ModeSlot::ALL {
+            for (button_id, cell) in &self.bindings_for(mode).cells {
+                if cell.is_configured() && self.is_native_button(button_id) {
+                    out.insert(button_id.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Número total de celdas configuradas ([`CommandCell::is_configured`]) en M1, M2 y S1.
+    pub fn total_configured_count(&self) -> usize {
+        ModeSlot::ALL
+            .into_iter()
+            .map(|mode| {
+                self.bindings_for(mode)
+                    .cells
+                    .values()
+                    .filter(|c| c.is_configured())
+                    .count()
+            })
+            .sum()
+    }
+
+    /// Botones nativos ([`Self::is_native_button`]) relevantes para el simulador indicado,
+    /// ordenados y sin duplicados.
+    ///
+    /// Un botón se incluye si alguna de sus celdas configuradas tiene acciones para
+    /// `game_slug`, o bien no tiene acciones de juego para ningún otro simulador. Así, en
+    /// perfiles multi-simulador con `default_binding_mode == Joystick`, un botón nativo que
+    /// solo vincula acciones de otro juego no se reporta como error para este simulador.
+    pub fn configured_native_buttons_for_game(&self, game_slug: &str) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        for mode in ModeSlot::ALL {
+            for (button_id, cell) in &self.bindings_for(mode).cells {
+                if !cell.is_configured() || !self.is_native_button(button_id) {
+                    continue;
+                }
+                let has_for_game = !cell.actions_for_game(game_slug).is_empty();
+                let has_other_game = cell.game_actions.iter().any(|(slug, actions)| {
+                    slug != game_slug && actions.iter().any(|a| !a.trim().is_empty())
+                }) || (game_slug != "elite_dangerous"
+                    && cell.ed_actions.iter().any(|a| !a.trim().is_empty()));
+                if has_for_game || !has_other_game {
+                    out.insert(button_id.clone());
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Acciones de juego que consume un botón nativo, validando que no falten ni diverjan
+    /// entre los modos que las definen.
+    pub fn native_binding_actions_for_game(
+        &self,
+        button_id: &str,
+        game_slug: &str,
+    ) -> Result<Vec<String>, NativeBindingError> {
+        let mut modes_with_actions: Vec<(ModeSlot, Vec<String>)> = Vec::new();
+        for mode in ModeSlot::ALL {
+            if let Some(cell) = self.get_cell(mode, button_id) {
+                let actions = cell.actions_for_game(game_slug);
+                if !actions.is_empty() {
+                    modes_with_actions.push((mode, actions));
+                }
+            }
+        }
+
+        let Some((_, first_actions)) = modes_with_actions.first() else {
+            return Err(NativeBindingError::WithoutActions {
+                button_id: button_id.to_string(),
+            });
+        };
+
+        let first_set: BTreeSet<&String> = first_actions.iter().collect();
+        let divergent = modes_with_actions.iter().any(|(_, actions)| {
+            let set: BTreeSet<&String> = actions.iter().collect();
+            set != first_set
+        });
+        if divergent {
+            return Err(NativeBindingError::Divergent {
+                button_id: button_id.to_string(),
+                modes: modes_with_actions,
+            });
+        }
+
+        Ok(first_actions.clone())
+    }
+
     /// Asignaciones del modo indicado.
     pub fn bindings_for(&self, mode: ModeSlot) -> &ModeBindings {
         match mode {
@@ -930,6 +1135,8 @@ pub enum TestTriggerStatus {
     UinputUnavailable,
     /// La celda no tiene teclas ni secuencia de macro asignada.
     Unassigned,
+    /// El botón usa binding nativo del simulador; no se emite nada por `uinput`.
+    NativeBinding,
 }
 
 /// Monitor en segundo plano (50 Hz) de los botones del X56 con inyección opcional de teclas.
@@ -1042,6 +1249,9 @@ impl ButtonMonitor {
 
     /// Solicita probar una celda asignada emitiéndola por el teclado virtual `uinput`.
     pub fn test_cell(&self, cell: &CommandCell) -> TestTriggerStatus {
+        if self.shared.lock().profile.is_native_button(&cell.button_id) {
+            return TestTriggerStatus::NativeBinding;
+        }
         if !cell.is_assigned() {
             return TestTriggerStatus::Unassigned;
         }
@@ -1416,6 +1626,10 @@ impl Worker {
             };
             new_presses.sort();
             for (id, is_throttle) in &new_presses {
+                // Los botones nativos se leen directamente por Interfaz 0; nunca se emiten.
+                if st.profile.is_native_button(id) {
+                    continue;
+                }
                 let Some(cell) = st.profile.get_cell(mode, id).filter(|c| c.is_assigned()) else {
                     continue;
                 };
@@ -2220,5 +2434,336 @@ keys = ["Space"]
 
         // Shutdown queued after ModeChanged must never be discarded during draining.
         assert!(!dispatcher.absorb_command(RgbDispatchCommand::Shutdown, &mut mode_switched));
+    }
+
+    fn cell_with_actions(button_id: &str, actions: &[&str]) -> CommandCell {
+        let mut cell = CommandCell {
+            button_id: button_id.to_string(),
+            ..CommandCell::default()
+        };
+        cell.set_actions_for_game(
+            "elite_dangerous",
+            actions.iter().map(|a| a.to_string()).collect(),
+        );
+        cell
+    }
+
+    #[test]
+    fn command_cell_is_configured_includes_only_game_actions() {
+        let mut cell = CommandCell {
+            button_id: "stick_trigger".into(),
+            ..CommandCell::default()
+        };
+        assert!(!cell.is_configured());
+        assert!(!cell.is_assigned());
+
+        cell.set_actions_for_game("elite_dangerous", vec!["PrimaryFire".into()]);
+        assert!(!cell.is_assigned());
+        assert!(cell.is_configured());
+    }
+
+    #[test]
+    fn programming_profile_binding_mode_serde_roundtrip_and_legacy() {
+        let mut p = ProgrammingProfile {
+            default_binding_mode: BindingMode::Joystick,
+            ..ProgrammingProfile::default()
+        };
+        p.set_binding_mode("stick_btn_b", BindingMode::Keyboard);
+        p.set_binding_mode("stick_trigger", BindingMode::Joystick);
+
+        let encoded = toml::to_string(&p).unwrap();
+        assert!(encoded.contains("default_binding_mode = \"joystick\""));
+        assert!(encoded.contains("[binding_mode_overrides]"));
+        assert_eq!(toml::from_str::<ProgrammingProfile>(&encoded).unwrap(), p);
+
+        // TOML legado sin los campos nuevos -> valores por defecto compatibles.
+        let legacy = r#"
+[m1.cells.stick_trigger]
+button_id = "stick_trigger"
+name = "Legacy"
+keys = ["Space"]
+"#;
+        let legacy_profile: ProgrammingProfile = toml::from_str(legacy).unwrap();
+        assert_eq!(legacy_profile.default_binding_mode, BindingMode::Keyboard);
+        assert!(legacy_profile.binding_mode_overrides.is_empty());
+        assert!(legacy_profile
+            .get_cell(ModeSlot::M1, "stick_trigger")
+            .is_some());
+    }
+
+    #[test]
+    fn binding_mode_resolution_and_canonicalization() {
+        let mut p = ProgrammingProfile::default();
+        assert_eq!(p.binding_mode_for("stick_trigger"), BindingMode::Keyboard);
+        assert!(!p.is_native_button("stick_trigger"));
+
+        p.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        assert_eq!(p.binding_mode_for("stick_trigger"), BindingMode::Joystick);
+        assert!(p.is_native_button("stick_trigger"));
+        assert_eq!(
+            p.binding_mode_overrides.get("stick_trigger"),
+            Some(&BindingMode::Joystick)
+        );
+
+        // Canonicaliza: volver al modo por defecto elimina el override.
+        p.set_binding_mode("stick_trigger", BindingMode::Keyboard);
+        assert!(!p.binding_mode_overrides.contains_key("stick_trigger"));
+        assert_eq!(p.binding_mode_for("stick_trigger"), BindingMode::Keyboard);
+
+        p.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        p.remove_binding_mode("stick_trigger");
+        assert_eq!(p.binding_mode_for("stick_trigger"), BindingMode::Keyboard);
+    }
+
+    #[test]
+    fn configured_native_buttons_only_includes_configured_buttons() {
+        let mut p = ProgrammingProfile::default();
+        p.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        p.set_cell(
+            ModeSlot::M1,
+            cell_with_actions("stick_trigger", &["PrimaryFire"]),
+        );
+
+        // Nativo pero sin celda configurada.
+        p.set_binding_mode("stick_btn_a", BindingMode::Joystick);
+
+        // Configurado pero en modo teclado.
+        p.set_cell(
+            ModeSlot::M2,
+            CommandCell {
+                button_id: "stick_btn_b".into(),
+                keys: vec!["A".into()],
+                ..CommandCell::default()
+            },
+        );
+
+        assert_eq!(
+            p.configured_native_buttons(),
+            BTreeSet::from(["stick_trigger".to_string()])
+        );
+    }
+
+    #[test]
+    fn native_binding_actions_validation() {
+        const GAME: &str = "elite_dangerous";
+        let mut p = ProgrammingProfile::default();
+
+        // Celda sin acciones -> error.
+        p.set_cell(
+            ModeSlot::M1,
+            CommandCell {
+                button_id: "stick_trigger".into(),
+                ..CommandCell::default()
+            },
+        );
+        assert_eq!(
+            p.native_binding_actions_for_game("stick_trigger", GAME),
+            Err(NativeBindingError::WithoutActions {
+                button_id: "stick_trigger".into()
+            })
+        );
+        assert_eq!(
+            p.native_binding_actions_for_game("missing", GAME),
+            Err(NativeBindingError::WithoutActions {
+                button_id: "missing".into()
+            })
+        );
+
+        // Acciones iguales (en distinto orden) en M1 y M2 -> primera lista sin duplicados.
+        p.set_cell(
+            ModeSlot::M1,
+            cell_with_actions("stick_trigger", &["PrimaryFire", "TargetLock"]),
+        );
+        p.set_cell(
+            ModeSlot::M2,
+            cell_with_actions(
+                "stick_trigger",
+                &["TargetLock", "PrimaryFire", "PrimaryFire"],
+            ),
+        );
+        assert_eq!(
+            p.native_binding_actions_for_game("stick_trigger", GAME),
+            Ok(vec!["PrimaryFire".to_string(), "TargetLock".to_string()])
+        );
+
+        // Acciones divergentes en S1 -> error con los tres modos.
+        p.set_cell(
+            ModeSlot::S1,
+            cell_with_actions("stick_trigger", &["PrimaryFire"]),
+        );
+        match p.native_binding_actions_for_game("stick_trigger", GAME) {
+            Err(NativeBindingError::Divergent { button_id, modes }) => {
+                assert_eq!(button_id, "stick_trigger");
+                assert_eq!(
+                    modes.iter().map(|(m, _)| *m).collect::<Vec<_>>(),
+                    vec![ModeSlot::M1, ModeSlot::M2, ModeSlot::S1]
+                );
+            }
+            other => panic!("se esperaba NativeBindingError::Divergent, se obtuvo {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_cell_reports_native_binding_status() {
+        let m = ButtonMonitor::new();
+        let mut profile = ProgrammingProfile::default();
+        profile.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        m.set_profile(profile);
+        m.set_active(false);
+
+        let cell = CommandCell {
+            button_id: "stick_trigger".into(),
+            keys: vec!["Space".into()],
+            ..CommandCell::default()
+        };
+        assert_eq!(m.test_cell(&cell), TestTriggerStatus::NativeBinding);
+        assert!(m.drain_events().is_empty());
+    }
+
+    #[test]
+    fn full_profile_roundtrip_with_steps_and_ed_actions() {
+        use crate::profile::FullProfile;
+
+        let mut prog = ProgrammingProfile::default();
+        let mut cell = CommandCell {
+            button_id: "thr_sw_1".into(),
+            name: "FSD Sequence".into(),
+            keys: vec!["J".into()],
+            ed_actions: vec!["HyperSuperCombination".into()],
+            steps: vec![
+                MacroStep {
+                    keys: vec!["Ctrl".into(), "J".into()],
+                    delay_ms: 0,
+                },
+                MacroStep {
+                    keys: vec!["K".into()],
+                    delay_ms: 150,
+                },
+            ],
+            ..CommandCell::default()
+        };
+        cell.game_actions
+            .insert("star_citizen".into(), vec!["v_toggle_qdrive".into()]);
+        prog.set_cell(ModeSlot::M1, cell);
+
+        let mut profile = FullProfile::new("Roundtrip");
+        profile.programming = Some(prog);
+
+        let encoded = profile
+            .to_toml()
+            .unwrap_or_else(|e| panic!("to_toml failed (ValueAfterTable?): {e}"));
+        assert!(encoded.contains("ed_actions"));
+        assert!(encoded.contains("steps"));
+        let decoded = FullProfile::from_toml(&encoded).unwrap();
+        assert_eq!(decoded, profile);
+    }
+
+    #[test]
+    fn is_sequence_ignores_empty_steps() {
+        let mut cell = CommandCell {
+            button_id: "stick_trigger".into(),
+            keys: vec!["Space".into()],
+            steps: vec![MacroStep::default()],
+            ..CommandCell::default()
+        };
+        assert!(!cell.is_sequence());
+        assert_eq!(cell.keys_display(), "");
+        cell.steps.push(MacroStep {
+            keys: vec!["A".into()],
+            delay_ms: 10,
+        });
+        assert!(cell.is_sequence());
+    }
+
+    #[test]
+    fn total_configured_count_spans_all_modes() {
+        let mut p = ProgrammingProfile::default();
+        assert_eq!(p.total_configured_count(), 0);
+        p.set_cell(
+            ModeSlot::M1,
+            CommandCell {
+                button_id: "stick_trigger".into(),
+                keys: vec!["Space".into()],
+                ..CommandCell::default()
+            },
+        );
+        p.set_cell(
+            ModeSlot::M2,
+            cell_with_actions("stick_btn_a", &["PrimaryFire"]),
+        );
+        p.set_cell(
+            ModeSlot::S1,
+            CommandCell {
+                button_id: "stick_btn_b".into(),
+                ..CommandCell::default()
+            },
+        );
+        assert_eq!(p.total_configured_count(), 2);
+    }
+
+    #[test]
+    fn configured_native_buttons_for_game_filters_other_game_bindings() {
+        let mut p = ProgrammingProfile {
+            default_binding_mode: BindingMode::Joystick,
+            ..ProgrammingProfile::default()
+        };
+        // Vinculado a Elite.
+        p.set_cell(
+            ModeSlot::M1,
+            cell_with_actions("stick_trigger", &["PrimaryFire"]),
+        );
+        // Vinculado solo a Star Citizen.
+        let mut sc_cell = CommandCell {
+            button_id: "stick_btn_a".into(),
+            ..CommandCell::default()
+        };
+        sc_cell.set_actions_for_game("star_citizen", vec!["v_attack1".into()]);
+        p.set_cell(ModeSlot::M1, sc_cell);
+        // Configurado sin acciones de juego (solo teclas).
+        p.set_cell(
+            ModeSlot::M2,
+            CommandCell {
+                button_id: "stick_btn_b".into(),
+                keys: vec!["B".into()],
+                ..CommandCell::default()
+            },
+        );
+        // Mismo botón en otro modo (no debe duplicar).
+        p.set_cell(
+            ModeSlot::S1,
+            cell_with_actions("stick_trigger", &["PrimaryFire"]),
+        );
+        // Override a teclado: nunca nativo.
+        p.set_binding_mode("stick_btn_c", BindingMode::Keyboard);
+        p.set_cell(
+            ModeSlot::M1,
+            cell_with_actions("stick_btn_c", &["SecondaryFire"]),
+        );
+
+        assert_eq!(
+            p.configured_native_buttons_for_game("elite_dangerous"),
+            vec!["stick_btn_b".to_string(), "stick_trigger".to_string()]
+        );
+        assert_eq!(
+            p.configured_native_buttons_for_game("star_citizen"),
+            vec!["stick_btn_a".to_string(), "stick_btn_b".to_string()]
+        );
+        assert_eq!(p.configured_native_buttons().len(), 3);
+    }
+
+    #[test]
+    fn native_binding_error_display_is_english() {
+        let err = NativeBindingError::WithoutActions {
+            button_id: "stick_trigger".into(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "native button 'stick_trigger' has no linked game actions"
+        );
+        let err = NativeBindingError::Divergent {
+            button_id: "stick_trigger".into(),
+            modes: vec![(ModeSlot::M1, vec!["A".into()])],
+        };
+        assert!(err.to_string().contains("divergent actions across modes"));
     }
 }

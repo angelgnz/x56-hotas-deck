@@ -153,7 +153,7 @@
 			</Action>
 			<Action ActionName="KEY_VIEW_COCKPIT_EXTERNAL_TOGGLE" Flag="2">
 				<Primary>
-					<KEY Information="End">107</KEY>
+					<KEY Information="End">207</KEY>
 				</Primary>
 			</Action>
 			<Action ActionName="KEY_ENGINE_AUTO_START" Flag="2">

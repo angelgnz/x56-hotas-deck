@@ -13,12 +13,13 @@ use std::path::{Path, PathBuf};
 
 use x56_hid::DeviceKind;
 
-use crate::buttons::{catalog_for_device, CommandCell, ModeSlot};
+use crate::buttons::{catalog_for_device, BindingMode, CommandCell, ModeSlot};
 use crate::profile::FullProfile;
 
 use super::common::{
-    backup_file_if_exists, dedup_canonical_dirs, sanitize_file_stem, scancode_to_x56_key,
-    steam_compatdata_pfx_dirs, x56_key_to_scancode,
+    atomic_write_file, backup_file_if_exists, dedup_canonical_dirs, detect_x56_device_kind,
+    dik_scancode_to_x56_key, sanitize_file_stem, steam_compatdata_pfx_dirs,
+    x56_key_to_dik_scancode,
 };
 use super::elite::ImportMode;
 use super::{
@@ -41,15 +42,19 @@ const WT_STEAM_APP_ID: &str = "236390";
 
 fn collect_wt_saves_production_dirs(wt_root: &Path, tag: &str, out: &mut Vec<(PathBuf, String)>) {
     let saves = wt_root.join("Saves");
+    let mut found_prod = false;
     if let Ok(entries) = fs::read_dir(&saves) {
         for entry in entries.flatten() {
             let prod = entry.path().join("production");
             if prod.is_dir() {
                 out.push((prod, tag.to_string()));
+                found_prod = true;
             }
         }
     }
-    out.push((wt_root.to_path_buf(), tag.to_string()));
+    if !found_prod {
+        out.push((wt_root.to_path_buf(), tag.to_string()));
+    }
 }
 
 /// Detecta carpetas de configuración `.blk` de War Thunder en Linux Nativo y Steam Proton.
@@ -77,9 +82,27 @@ pub fn detect_wt_installations() -> Vec<GameInstallation> {
         }
     }
 
+    inspect_wt_candidate_dirs(candidate_dirs)
+}
+
+fn inspect_wt_candidate_dirs(candidate_dirs: Vec<(PathBuf, String)>) -> Vec<GameInstallation> {
+    let deduped: Vec<(PathBuf, String, PathBuf)> = dedup_canonical_dirs(candidate_dirs)
+        .into_iter()
+        .map(|(dir, tag)| {
+            let canon = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+            (dir, tag, canon)
+        })
+        .collect();
+
     let mut installations = Vec::new();
-    for (dir, runtime_tag) in dedup_canonical_dirs(candidate_dirs) {
-        if let Ok(inst) = inspect_wt_dir(&dir, &runtime_tag) {
+    for (idx, (dir, runtime_tag, canon)) in deduped.iter().enumerate() {
+        let is_parent_of_other = deduped.iter().enumerate().any(|(j, (_, _, other_canon))| {
+            j != idx && other_canon != canon && other_canon.starts_with(canon)
+        });
+        if is_parent_of_other {
+            continue;
+        }
+        if let Ok(inst) = inspect_wt_dir(dir, runtime_tag) {
             installations.push(inst);
         }
     }
@@ -186,23 +209,25 @@ pub fn inspect_wt_dir(dir: &Path, runtime_tag: &str) -> Result<GameInstallation,
 // ---------------------------------------------------------------------------
 
 fn is_wt_modifier(code: u16) -> bool {
-    matches!(code, 29 | 97 | 56 | 100 | 42 | 54)
+    matches!(code, 29 | 157 | 56 | 184 | 42 | 54 | 219 | 220)
 }
 
 fn wt_modifier_rank(code: u16) -> (u8, u16) {
     let rank = match code {
         29 => 0,  // LCtrl
-        97 => 1,  // RCtrl
+        157 => 1, // RCtrl
         56 => 2,  // LAlt
-        100 => 3, // RAlt
+        184 => 3, // RAlt
         42 => 4,  // LShift
         54 => 5,  // RShift
-        _ => 6,
+        219 => 6, // Meta / LWin
+        220 => 7, // RMeta / RWin
+        _ => 8,
     };
     (rank, code)
 }
 
-/// Acorde de teclado normalizado en scancodes Linux/DIK de War Thunder.
+/// Acorde de teclado normalizado en scancodes DirectInput (DIK) de War Thunder.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WtKeyChord {
     pub key: u16,
@@ -211,6 +236,7 @@ pub struct WtKeyChord {
 
 impl WtKeyChord {
     pub fn normalized(key: u16, mut modifiers: Vec<u16>) -> Self {
+        modifiers.retain(|&m| m != key);
         modifiers.sort_by_key(|a| wt_modifier_rank(*a));
         modifiers.dedup();
         Self { key, modifiers }
@@ -225,7 +251,7 @@ impl WtKeyChord {
 
         let mut codes = Vec::with_capacity(keys.len());
         for k in keys {
-            let code = x56_key_to_scancode(k).ok_or_else(|| {
+            let code = x56_key_to_dik_scancode(k).ok_or_else(|| {
                 GameError::InvalidInput(format!("unsupported War Thunder key '{k}'"))
             })?;
             codes.push(code);
@@ -242,8 +268,8 @@ impl WtKeyChord {
         }
         let mut normalized_codes = Vec::with_capacity(codes.len());
         for &c in codes {
-            let x56 = scancode_to_x56_key(c)?;
-            let canon = x56_key_to_scancode(x56)?;
+            let x56 = dik_scancode_to_x56_key(c)?;
+            let canon = x56_key_to_dik_scancode(x56)?;
             normalized_codes.push(canon);
         }
 
@@ -272,11 +298,11 @@ impl WtKeyChord {
     pub fn to_x56_keys(&self) -> Vec<String> {
         let mut out = Vec::with_capacity(self.modifiers.len() + 1);
         for &m in &self.modifiers {
-            if let Some(name) = scancode_to_x56_key(m) {
+            if let Some(name) = dik_scancode_to_x56_key(m) {
                 out.push(name.to_string());
             }
         }
-        if let Some(name) = scancode_to_x56_key(self.key) {
+        if let Some(name) = dik_scancode_to_x56_key(self.key) {
             out.push(name.to_string());
         }
         out
@@ -287,12 +313,20 @@ impl WtKeyChord {
     }
 }
 
-/// Resuelve `joyButton:i=<N>` (0-indexado, fallback `DeviceKind::Stick`) a `button_id` de `x56-core`.
-pub fn wt_joy_button_to_button_id(button_index: u8) -> Option<String> {
-    catalog_for_device(DeviceKind::Stick)
+/// Resuelve un índice de botón local (`0..`) para una unidad X56 a `button_id` de `x56-core`.
+pub fn wt_joy_button_to_button_id_for_device(
+    button_index: u16,
+    device: DeviceKind,
+) -> Option<String> {
+    catalog_for_device(device)
         .into_iter()
-        .find(|d| d.index == button_index)
+        .find(|d| d.index < 100 && u16::from(d.index) == button_index)
         .map(|d| d.id)
+}
+
+/// Resuelve `joyButton:i=<N>` (0-indexado, fallback `DeviceKind::Stick`) a `button_id` de `x56-core`.
+pub fn wt_joy_button_to_button_id(button_index: u16) -> Option<String> {
+    wt_joy_button_to_button_id_for_device(button_index, DeviceKind::Stick)
 }
 
 // ---------------------------------------------------------------------------
@@ -303,7 +337,17 @@ pub fn wt_joy_button_to_button_id(button_index: u8) -> Option<String> {
 pub struct WtHotkeyEntry {
     pub action_id: String,
     pub chords: Vec<WtKeyChord>,
-    pub joy_buttons: Vec<u8>,
+    pub joy_buttons: Vec<u16>,
+}
+
+/// Entrada de `deviceMapping{ joystick{ ... } }` en un `.blk` de War Thunder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WtDeviceMappingEntry {
+    pub name: String,
+    pub dev_id: String,
+    pub buttons_offset: u16,
+    pub buttons_count: u16,
+    pub x56_kind: Option<DeviceKind>,
 }
 
 /// Documento `.blk` de War Thunder con mutaciones quirúrgicas sin pérdidas.
@@ -313,6 +357,7 @@ pub struct WarThunderBlkDocument {
     pub base_preset: String,
     pub version: Option<u32>,
     pub hotkeys: BTreeMap<String, WtHotkeyEntry>,
+    pub device_mappings: Vec<WtDeviceMappingEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -435,19 +480,73 @@ impl<'a> BlkParser<'a> {
         Err(GameError::InvalidInput("unterminated .blk string".into()))
     }
 
-    fn parse_unquoted_value(&mut self) -> (String, usize, usize) {
+    fn parse_unquoted_value(&mut self, prop_type: Option<&str>) -> (String, usize, usize) {
         let val_start = self.pos;
-        while let Some(b) = self.peek() {
-            if b.is_ascii_whitespace()
-                || b == b';'
-                || b == b'}'
-                || b == b'{'
-                || self.starts_with("//")
-                || self.starts_with("/*")
-            {
+        let mut bracket_depth: usize = 0;
+        while let Some(ch) = self.src[self.pos..].chars().next() {
+            if ch == '[' {
+                bracket_depth += 1;
+                self.pos += 1;
+                continue;
+            }
+            if ch == ']' {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                self.pos += 1;
+                continue;
+            }
+            if ch == ' ' || ch == '\t' {
+                if bracket_depth > 0 {
+                    self.pos += 1;
+                    continue;
+                }
+                let mut la = self.pos;
+                while let Some(&b) = self.bytes.get(la) {
+                    if b == b' ' || b == b'\t' {
+                        la += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let next_ch = self.src[la..].chars().next();
+                let prev_was_comma = self.src[val_start..self.pos].trim_end().ends_with(',');
+                let next_is_comma = next_ch == Some(',');
+                let next_is_eol_or_delim = matches!(
+                    next_ch,
+                    None | Some('\n') | Some('\r') | Some(';') | Some('}') | Some('{')
+                ) || self.src[la..].starts_with("//")
+                    || self.src[la..].starts_with("/*");
+                let is_multi_type = matches!(
+                    prop_type,
+                    Some("p2" | "p3" | "p4" | "ip2" | "ip3" | "c" | "m")
+                );
+                let next_looks_like_component = next_ch.is_some_and(|c| {
+                    c.is_ascii_digit() || c == '-' || c == '+' || c == '.' || c == '['
+                });
+
+                if !next_is_eol_or_delim
+                    && (prev_was_comma
+                        || next_is_comma
+                        || (is_multi_type && next_looks_like_component))
+                {
+                    self.pos = la;
+                    continue;
+                }
                 break;
             }
-            self.pos += 1;
+            if bracket_depth == 0 {
+                if ch.is_ascii_whitespace()
+                    || ch == ';'
+                    || ch == '}'
+                    || ch == '{'
+                    || self.starts_with("//")
+                    || self.starts_with("/*")
+                {
+                    break;
+                }
+            } else if ch == '}' || ch == '{' {
+                break;
+            }
+            self.pos += ch.len_utf8();
         }
         let val_end = self.pos;
         (self.src[val_start..val_end].to_string(), val_start, val_end)
@@ -472,17 +571,17 @@ impl<'a> BlkParser<'a> {
 
             let item_start = self.pos;
             let name_start = self.pos;
-            while let Some(b) = self.peek() {
-                if b.is_ascii_whitespace()
-                    || b == b'{'
-                    || b == b'}'
-                    || b == b':'
-                    || b == b'='
-                    || b == b';'
+            while let Some(ch) = self.src[self.pos..].chars().next() {
+                if ch.is_ascii_whitespace()
+                    || ch == '{'
+                    || ch == '}'
+                    || ch == ':'
+                    || ch == '='
+                    || ch == ';'
                 {
                     break;
                 }
-                self.pos += 1;
+                self.pos += ch.len_utf8();
             }
             let name = self.src[name_start..self.pos].to_string();
             if name.is_empty() {
@@ -514,13 +613,19 @@ impl<'a> BlkParser<'a> {
                 continue;
             }
 
+            let mut prop_type: Option<String> = None;
             if self.peek() == Some(b':') {
                 self.pos += 1;
-                while let Some(b) = self.peek() {
-                    if b.is_ascii_whitespace() || b == b'=' || b == b'}' {
+                let type_start = self.pos;
+                while let Some(ch) = self.src[self.pos..].chars().next() {
+                    if ch.is_ascii_whitespace() || ch == '=' || ch == '}' {
                         break;
                     }
-                    self.pos += 1;
+                    self.pos += ch.len_utf8();
+                }
+                let t = &self.src[type_start..self.pos];
+                if !t.is_empty() {
+                    prop_type = Some(t.to_string());
                 }
                 self.skip_ws_and_comments()?;
             }
@@ -536,7 +641,7 @@ impl<'a> BlkParser<'a> {
 
             let (value, val_start, val_end) = match self.peek() {
                 Some(b'"') | Some(b'\'') => self.parse_quoted_value()?,
-                _ => self.parse_unquoted_value(),
+                _ => self.parse_unquoted_value(prop_type.as_deref()),
             };
             items.push(BlkItem::Prop(BlkProp {
                 name,
@@ -565,12 +670,13 @@ fn find_prop<'a>(items: &'a [BlkItem], name: &str) -> Option<&'a BlkProp> {
     })
 }
 
-type ParsedWtBlk = (
-    Vec<BlkItem>,
-    String,
-    Option<u32>,
-    BTreeMap<String, WtHotkeyEntry>,
-);
+struct ParsedWtBlk {
+    root_items: Vec<BlkItem>,
+    base_preset: String,
+    version: Option<u32>,
+    hotkeys: BTreeMap<String, WtHotkeyEntry>,
+    device_mappings: Vec<WtDeviceMappingEntry>,
+}
 
 fn parse_wt_blk(blk: &str) -> Result<ParsedWtBlk, GameError> {
     let mut parser = BlkParser::new(blk);
@@ -587,30 +693,67 @@ fn parse_wt_blk(blk: &str) -> Result<ParsedWtBlk, GameError> {
         .unwrap_or_default();
     let version = find_prop(scope_items, "version").and_then(|p| p.value.parse::<u32>().ok());
 
-    let mut hotkeys = BTreeMap::new();
+    let mut device_mappings = Vec::new();
+    if let Some(dm_block) = find_block(scope_items, "deviceMapping") {
+        for item in &dm_block.items {
+            let BlkItem::Block(joy_blk) = item else {
+                continue;
+            };
+            if joy_blk.name != "joystick" {
+                continue;
+            }
+            let Some(buttons_offset) = find_prop(&joy_blk.items, "buttonsOffset")
+                .and_then(|p| p.value.parse::<u16>().ok())
+            else {
+                continue;
+            };
+            let buttons_count = find_prop(&joy_blk.items, "buttonsCount")
+                .and_then(|p| p.value.parse::<u16>().ok())
+                .unwrap_or(0);
+            let dev_id = find_prop(&joy_blk.items, "devId")
+                .map(|p| p.value.clone())
+                .unwrap_or_default();
+            let name = find_prop(&joy_blk.items, "name")
+                .map(|p| p.value.clone())
+                .unwrap_or_default();
+            let x56_kind =
+                detect_x56_device_kind(&dev_id).or_else(|| detect_x56_device_kind(&name));
+            device_mappings.push(WtDeviceMappingEntry {
+                name,
+                dev_id,
+                buttons_offset,
+                buttons_count,
+                x56_kind,
+            });
+        }
+    }
+
+    let mut hotkeys: BTreeMap<String, WtHotkeyEntry> = BTreeMap::new();
     if let Some(hk_block) = find_block(scope_items, "hotkeys") {
         for item in &hk_block.items {
             let BlkItem::Block(act_blk) = item else {
                 continue;
             };
-            let mut chords = Vec::new();
-            let mut joy_buttons = Vec::new();
+            let entry = hotkeys
+                .entry(act_blk.name.clone())
+                .or_insert_with(|| WtHotkeyEntry {
+                    action_id: act_blk.name.clone(),
+                    chords: Vec::new(),
+                    joy_buttons: Vec::new(),
+                });
 
+            let mut direct_kb_codes: Vec<u16> = Vec::new();
             for sub in &act_blk.items {
                 match sub {
                     BlkItem::Prop(p) => {
                         if p.name == "keyboardKey" {
                             if let Ok(code) = p.value.parse::<u16>() {
-                                if let Some(chord) = WtKeyChord::from_scancodes(&[code]) {
-                                    if !chords.contains(&chord) {
-                                        chords.push(chord);
-                                    }
-                                }
+                                direct_kb_codes.push(code);
                             }
                         } else if p.name == "joyButton" {
-                            if let Ok(btn) = p.value.parse::<u8>() {
-                                if !joy_buttons.contains(&btn) {
-                                    joy_buttons.push(btn);
+                            if let Ok(btn) = p.value.parse::<u16>() {
+                                if !entry.joy_buttons.contains(&btn) {
+                                    entry.joy_buttons.push(btn);
                                 }
                             }
                         }
@@ -624,17 +767,17 @@ fn parse_wt_blk(blk: &str) -> Result<ParsedWtBlk, GameError> {
                                         ev_kb_codes.push(code);
                                     }
                                 } else if p.name == "joyButton" {
-                                    if let Ok(btn) = p.value.parse::<u8>() {
-                                        if !joy_buttons.contains(&btn) {
-                                            joy_buttons.push(btn);
+                                    if let Ok(btn) = p.value.parse::<u16>() {
+                                        if !entry.joy_buttons.contains(&btn) {
+                                            entry.joy_buttons.push(btn);
                                         }
                                     }
                                 }
                             }
                         }
                         if let Some(chord) = WtKeyChord::from_scancodes(&ev_kb_codes) {
-                            if !chords.contains(&chord) {
-                                chords.push(chord);
+                            if !entry.chords.contains(&chord) {
+                                entry.chords.push(chord);
                             }
                         }
                     }
@@ -642,18 +785,23 @@ fn parse_wt_blk(blk: &str) -> Result<ParsedWtBlk, GameError> {
                 }
             }
 
-            hotkeys.insert(
-                act_blk.name.clone(),
-                WtHotkeyEntry {
-                    action_id: act_blk.name.clone(),
-                    chords,
-                    joy_buttons,
-                },
-            );
+            if !direct_kb_codes.is_empty() {
+                if let Some(chord) = WtKeyChord::from_scancodes(&direct_kb_codes) {
+                    if !entry.chords.contains(&chord) {
+                        entry.chords.push(chord);
+                    }
+                }
+            }
         }
     }
 
-    Ok((root_items, base_preset, version, hotkeys))
+    Ok(ParsedWtBlk {
+        root_items,
+        base_preset,
+        version,
+        hotkeys,
+        device_mappings,
+    })
 }
 
 fn blk_escape_string(s: &str) -> String {
@@ -715,12 +863,13 @@ fn indent_of_line_at(src: &str, pos: usize) -> String {
 
 impl WarThunderBlkDocument {
     pub fn parse(blk: &str) -> Result<Self, GameError> {
-        let (_, base_preset, version, hotkeys) = parse_wt_blk(blk)?;
+        let parsed = parse_wt_blk(blk)?;
         Ok(Self {
             raw_blk: blk.to_string(),
-            base_preset,
-            version,
-            hotkeys,
+            base_preset: parsed.base_preset,
+            version: parsed.version,
+            hotkeys: parsed.hotkeys,
+            device_mappings: parsed.device_mappings,
         })
     }
 
@@ -741,11 +890,30 @@ impl WarThunderBlkDocument {
         &self.raw_blk
     }
 
+    /// Resuelve un `joyButton:i=<N>` al `button_id` X56 usando `deviceMapping` si existe,
+    /// o `DeviceKind::Stick` por defecto cuando no hay `deviceMapping` en el documento.
+    pub fn joy_button_to_button_id(&self, button_index: u16) -> Option<String> {
+        if self.device_mappings.is_empty() {
+            return wt_joy_button_to_button_id(button_index);
+        }
+        for mapping in &self.device_mappings {
+            if let Some(local) = button_index.checked_sub(mapping.buttons_offset) {
+                if local < mapping.buttons_count {
+                    return mapping
+                        .x56_kind
+                        .and_then(|kind| wt_joy_button_to_button_id_for_device(local, kind));
+                }
+            }
+        }
+        None
+    }
+
     fn resync(&mut self) -> Result<(), GameError> {
-        let (_, base_preset, version, hotkeys) = parse_wt_blk(&self.raw_blk)?;
-        self.base_preset = base_preset;
-        self.version = version;
-        self.hotkeys = hotkeys;
+        let parsed = parse_wt_blk(&self.raw_blk)?;
+        self.base_preset = parsed.base_preset;
+        self.version = parsed.version;
+        self.hotkeys = parsed.hotkeys;
+        self.device_mappings = parsed.device_mappings;
         Ok(())
     }
 
@@ -753,11 +921,11 @@ impl WarThunderBlkDocument {
     pub fn set_base_preset(&mut self, name: &str) -> Result<(), GameError> {
         let clean = name.trim();
         let escaped = blk_escape_string(clean);
-        let (root_items, _, _, _) = parse_wt_blk(&self.raw_blk)?;
-        let controls_opt = find_block(&root_items, "controls");
+        let parsed = parse_wt_blk(&self.raw_blk)?;
+        let controls_opt = find_block(&parsed.root_items, "controls");
         let scope_items: &[BlkItem] = controls_opt
             .map(|c| c.items.as_slice())
-            .unwrap_or(&root_items);
+            .unwrap_or(&parsed.root_items);
 
         if let Some(prop) = find_prop(scope_items, "basePreset") {
             self.raw_blk
@@ -781,47 +949,61 @@ impl WarThunderBlkDocument {
         chord: &WtKeyChord,
     ) -> Result<(), GameError> {
         let clean_id = action_id.trim();
-        if clean_id.is_empty() {
-            return Err(GameError::InvalidInput(
-                "empty War Thunder action id".into(),
-            ));
+        if clean_id.is_empty()
+            || clean_id
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '{' | '}' | '=' | ':' | ';'))
+        {
+            return Err(GameError::InvalidInput(format!(
+                "invalid War Thunder action id '{clean_id}'"
+            )));
         }
 
-        let (root_items, _, _, _) = parse_wt_blk(&self.raw_blk)?;
-        let controls_opt = find_block(&root_items, "controls");
+        let parsed = parse_wt_blk(&self.raw_blk)?;
+        let controls_opt = find_block(&parsed.root_items, "controls");
         let scope_items: &[BlkItem] = controls_opt
             .map(|c| c.items.as_slice())
-            .unwrap_or(&root_items);
+            .unwrap_or(&parsed.root_items);
 
         if let Some(hk_block) = find_block(scope_items, "hotkeys") {
-            if let Some(act_block) = find_block(&hk_block.items, clean_id) {
+            let matching_blocks: Vec<&BlkBlock> = hk_block
+                .items
+                .iter()
+                .filter_map(|it| match it {
+                    BlkItem::Block(b) if b.name == clean_id => Some(b),
+                    _ => None,
+                })
+                .collect();
+
+            if !matching_blocks.is_empty() {
                 let mut spans_to_remove: Vec<(usize, usize)> = Vec::new();
-                for sub in &act_block.items {
-                    match sub {
-                        BlkItem::Prop(p) if p.name == "keyboardKey" => {
-                            spans_to_remove.push((p.full_start, p.full_end));
-                        }
-                        BlkItem::Block(ev_blk) if ev_blk.name == "event" => {
-                            let has_kb = ev_blk.items.iter().any(
-                                |it| matches!(it, BlkItem::Prop(p) if p.name == "keyboardKey"),
-                            );
-                            let has_joy = ev_blk
-                                .items
-                                .iter()
-                                .any(|it| matches!(it, BlkItem::Prop(p) if p.name == "joyButton"));
-                            if has_kb && !has_joy {
-                                spans_to_remove.push((ev_blk.full_start, ev_blk.full_end));
-                            } else if has_kb {
-                                for it in &ev_blk.items {
-                                    if let BlkItem::Prop(p) = it {
-                                        if p.name == "keyboardKey" {
-                                            spans_to_remove.push((p.full_start, p.full_end));
+                for act_block in matching_blocks {
+                    for sub in &act_block.items {
+                        match sub {
+                            BlkItem::Prop(p) if p.name == "keyboardKey" => {
+                                spans_to_remove.push((p.full_start, p.full_end));
+                            }
+                            BlkItem::Block(ev_blk) if ev_blk.name == "event" => {
+                                let has_kb = ev_blk.items.iter().any(
+                                    |it| matches!(it, BlkItem::Prop(p) if p.name == "keyboardKey"),
+                                );
+                                let has_joy = ev_blk.items.iter().any(
+                                    |it| matches!(it, BlkItem::Prop(p) if p.name == "joyButton"),
+                                );
+                                if has_kb && !has_joy {
+                                    spans_to_remove.push((ev_blk.full_start, ev_blk.full_end));
+                                } else if has_kb {
+                                    for it in &ev_blk.items {
+                                        if let BlkItem::Prop(p) = it {
+                                            if p.name == "keyboardKey" {
+                                                spans_to_remove.push((p.full_start, p.full_end));
+                                            }
                                         }
                                     }
                                 }
                             }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
 
@@ -831,10 +1013,10 @@ impl WarThunderBlkDocument {
                 }
 
                 // Re-localizar el bloque `ID_*` tras remover spans anteriores
-                let (root_after, _, _, _) = parse_wt_blk(&self.raw_blk)?;
-                let scope_after = find_block(&root_after, "controls")
+                let parsed_after = parse_wt_blk(&self.raw_blk)?;
+                let scope_after = find_block(&parsed_after.root_items, "controls")
                     .map(|c| c.items.as_slice())
-                    .unwrap_or(&root_after);
+                    .unwrap_or(&parsed_after.root_items);
                 if let Some(hk_after) = find_block(scope_after, "hotkeys") {
                     if let Some(act_after) = find_block(&hk_after.items, clean_id) {
                         let base_indent = indent_of_line_at(&self.raw_blk, act_after.full_start);
@@ -887,60 +1069,68 @@ impl WarThunderBlkDocument {
         self.resync()
     }
 
-    /// Elimina enlaces `joyButton:i=<N>` que correspondan a `target_button_id` dentro de `action_id`.
+    /// Elimina enlaces `joyButton:i=<N>` que correspondan a `target_button_id` en todos los
+    /// bloques hermanos `action_id` dentro de `hotkeys{}`.
     pub fn strip_joy_button_from_action(
         &mut self,
         action_id: &str,
         target_button_id: &str,
     ) -> Result<bool, GameError> {
-        let (root_items, _, _, _) = parse_wt_blk(&self.raw_blk)?;
-        let scope_items = find_block(&root_items, "controls")
+        let parsed = parse_wt_blk(&self.raw_blk)?;
+        let scope_items = find_block(&parsed.root_items, "controls")
             .map(|c| c.items.as_slice())
-            .unwrap_or(&root_items);
+            .unwrap_or(&parsed.root_items);
         let Some(hk_block) = find_block(scope_items, "hotkeys") else {
-            return Ok(false);
-        };
-        let Some(act_block) = find_block(&hk_block.items, action_id) else {
             return Ok(false);
         };
 
         let mut spans_to_remove: Vec<(usize, usize)> = Vec::new();
-        for sub in &act_block.items {
-            match sub {
-                BlkItem::Prop(p) if p.name == "joyButton" => {
-                    if let Ok(btn) = p.value.parse::<u8>() {
-                        if wt_joy_button_to_button_id(btn).as_deref() == Some(target_button_id) {
-                            spans_to_remove.push((p.full_start, p.full_end));
+        for item in &hk_block.items {
+            let BlkItem::Block(act_block) = item else {
+                continue;
+            };
+            if act_block.name != action_id {
+                continue;
+            }
+            for sub in &act_block.items {
+                match sub {
+                    BlkItem::Prop(p) if p.name == "joyButton" => {
+                        if let Ok(btn) = p.value.parse::<u16>() {
+                            if self.joy_button_to_button_id(btn).as_deref()
+                                == Some(target_button_id)
+                            {
+                                spans_to_remove.push((p.full_start, p.full_end));
+                            }
                         }
                     }
-                }
-                BlkItem::Block(ev_blk) if ev_blk.name == "event" => {
-                    let mut matching_joy_spans = Vec::new();
-                    let mut has_kb = false;
-                    for ev_it in &ev_blk.items {
-                        if let BlkItem::Prop(p) = ev_it {
-                            if p.name == "keyboardKey" {
-                                has_kb = true;
-                            } else if p.name == "joyButton" {
-                                if let Ok(btn) = p.value.parse::<u8>() {
-                                    if wt_joy_button_to_button_id(btn).as_deref()
-                                        == Some(target_button_id)
-                                    {
-                                        matching_joy_spans.push((p.full_start, p.full_end));
+                    BlkItem::Block(ev_blk) if ev_blk.name == "event" => {
+                        let mut matching_joy_spans = Vec::new();
+                        let mut has_kb = false;
+                        for ev_it in &ev_blk.items {
+                            if let BlkItem::Prop(p) = ev_it {
+                                if p.name == "keyboardKey" {
+                                    has_kb = true;
+                                } else if p.name == "joyButton" {
+                                    if let Ok(btn) = p.value.parse::<u16>() {
+                                        if self.joy_button_to_button_id(btn).as_deref()
+                                            == Some(target_button_id)
+                                        {
+                                            matching_joy_spans.push((p.full_start, p.full_end));
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    if !matching_joy_spans.is_empty() {
-                        if !has_kb {
-                            spans_to_remove.push((ev_blk.full_start, ev_blk.full_end));
-                        } else {
-                            spans_to_remove.extend(matching_joy_spans);
+                        if !matching_joy_spans.is_empty() {
+                            if !has_kb {
+                                spans_to_remove.push((ev_blk.full_start, ev_blk.full_end));
+                            } else {
+                                spans_to_remove.extend(matching_joy_spans);
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
         }
 
@@ -1003,9 +1193,34 @@ pub fn audit_profile_against_wt(
     let mut uinput_buttons: BTreeMap<String, Vec<ModeSlot>> = BTreeMap::new();
 
     if let Some(prog) = &profile.programming {
+        for button_id in prog.configured_native_buttons_for_game(WT_GAME_SLUG) {
+            match prog.native_binding_actions_for_game(&button_id, WT_GAME_SLUG) {
+                Ok(actions) => {
+                    if !report
+                        .native_hold_buttons
+                        .iter()
+                        .any(|h| h.button_id == button_id)
+                    {
+                        report
+                            .native_hold_buttons
+                            .push(NativeHoldInfo { button_id, actions });
+                    }
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    if !report.native_binding_errors.contains(&msg) {
+                        report.native_binding_errors.push(msg);
+                    }
+                }
+            }
+        }
+
         for mode in ModeSlot::ALL {
             let bindings = prog.bindings_for(mode);
             for (button_id, cell) in &bindings.cells {
+                if prog.is_native_button(button_id) {
+                    continue;
+                }
                 if !cell.is_assigned() {
                     continue;
                 }
@@ -1118,7 +1333,7 @@ pub fn audit_profile_against_wt(
     let mut joy_actions_by_btn: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (action_id, entry) in &doc.hotkeys {
         for &btn_idx in &entry.joy_buttons {
-            if let Some(btn_id) = wt_joy_button_to_button_id(btn_idx) {
+            if let Some(btn_id) = doc.joy_button_to_button_id(btn_idx) {
                 let list = joy_actions_by_btn.entry(btn_id).or_default();
                 if !list.contains(action_id) {
                     list.push(action_id.clone());
@@ -1134,6 +1349,16 @@ pub fn audit_profile_against_wt(
                 modes: modes.clone(),
                 actions,
             });
+        } else if let Some(existing) = report
+            .native_hold_buttons
+            .iter_mut()
+            .find(|h| h.button_id == button_id)
+        {
+            for action in actions {
+                if !existing.actions.contains(&action) {
+                    existing.actions.push(action);
+                }
+            }
         } else {
             report
                 .native_hold_buttons
@@ -1161,8 +1386,15 @@ pub fn import_wt_into_profile(
             sync_keys_from_binds,
         } => {
             for slot in ModeSlot::ALL {
-                let bindings = prog.bindings_for_mut(slot);
-                for cell in bindings.cells.values_mut() {
+                let button_ids: Vec<String> =
+                    prog.bindings_for(slot).cells.keys().cloned().collect();
+                for button_id in button_ids {
+                    if prog.is_native_button(&button_id) {
+                        continue;
+                    }
+                    let Some(cell) = prog.bindings_for_mut(slot).cells.get_mut(&button_id) else {
+                        continue;
+                    };
                     if !cell.is_assigned() || cell.is_sequence() {
                         continue;
                     }
@@ -1199,7 +1431,7 @@ pub fn import_wt_into_profile(
             let mut joy_to_actions: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (action_id, entry) in &doc.hotkeys {
                 for &btn_idx in &entry.joy_buttons {
-                    if let Some(btn_id) = wt_joy_button_to_button_id(btn_idx) {
+                    if let Some(btn_id) = doc.joy_button_to_button_id(btn_idx) {
                         let list = joy_to_actions.entry(btn_id).or_default();
                         if !list.contains(action_id) {
                             list.push(action_id.clone());
@@ -1208,7 +1440,6 @@ pub fn import_wt_into_profile(
                 }
             }
 
-            let target_bindings = prog.bindings_for_mut(target_mode);
             for (button_id, actions) in joy_to_actions {
                 let mut found_chord: Option<WtKeyChord> = None;
                 for act in &actions {
@@ -1225,11 +1456,12 @@ pub fn import_wt_into_profile(
                     continue;
                 };
 
-                let already_assigned = target_bindings
+                let already_configured = prog
+                    .bindings_for(target_mode)
                     .cells
                     .get(&button_id)
-                    .is_some_and(CommandCell::is_assigned);
-                if already_assigned && !overwrite {
+                    .is_some_and(CommandCell::is_configured);
+                if already_configured && !overwrite {
                     report.cells_skipped += 1;
                     continue;
                 }
@@ -1238,16 +1470,26 @@ pub fn import_wt_into_profile(
                     .first()
                     .cloned()
                     .unwrap_or_else(|| button_id.clone());
-                let mut new_cell = CommandCell {
-                    button_id: button_id.clone(),
-                    name: display_name,
-                    keys: chord.to_x56_keys(),
-                    steps: Vec::new(),
-                    ed_actions: Vec::new(),
-                    game_actions: BTreeMap::new(),
-                };
+                let mut new_cell = prog
+                    .bindings_for(target_mode)
+                    .cells
+                    .get(&button_id)
+                    .cloned()
+                    .unwrap_or_else(|| CommandCell {
+                        button_id: button_id.clone(),
+                        ..CommandCell::default()
+                    });
+                new_cell.button_id = button_id.clone();
+                new_cell.name = display_name;
+                new_cell.keys = chord.to_x56_keys();
+                new_cell.steps.clear();
                 new_cell.set_actions_for_game(WT_GAME_SLUG, actions);
-                target_bindings.cells.insert(button_id, new_cell);
+                prog.bindings_for_mut(target_mode)
+                    .cells
+                    .insert(button_id.clone(), new_cell);
+                if overwrite {
+                    prog.set_binding_mode(button_id, BindingMode::Keyboard);
+                }
                 report.cells_imported += 1;
             }
         }
@@ -1259,9 +1501,11 @@ pub fn import_wt_into_profile(
 
     let assigned_chords: BTreeSet<WtKeyChord> = ModeSlot::ALL
         .into_iter()
-        .flat_map(|m| prog.bindings_for(m).cells.values())
-        .filter(|c| c.is_assigned() && !c.is_sequence())
-        .filter_map(|c| WtKeyChord::from_x56_keys(&c.keys).ok())
+        .flat_map(|m| prog.bindings_for(m).cells.iter())
+        .filter(|(button_id, c)| {
+            !prog.is_native_button(button_id) && c.is_assigned() && !c.is_sequence()
+        })
+        .filter_map(|(_, c)| WtKeyChord::from_x56_keys(&c.keys).ok())
         .collect();
 
     for (action_id, entry) in &doc.hotkeys {
@@ -1306,8 +1550,12 @@ pub fn export_profile_to_wt(
 
     let mut uinput_buttons = HashSet::new();
     if let Some(prog) = &profile.programming {
+        report.native_buttons = prog.configured_native_buttons_for_game(WT_GAME_SLUG);
         for mode in ModeSlot::ALL {
             for (button_id, cell) in &prog.bindings_for(mode).cells {
+                if prog.is_native_button(button_id) {
+                    continue;
+                }
                 if !cell.is_assigned() {
                     continue;
                 }
@@ -1339,9 +1587,12 @@ pub fn export_profile_to_wt(
         let mut to_strip: Vec<(String, String)> = Vec::new();
         for (action_id, entry) in &doc.hotkeys {
             for &btn_idx in &entry.joy_buttons {
-                if let Some(btn_id) = wt_joy_button_to_button_id(btn_idx) {
+                if let Some(btn_id) = doc.joy_button_to_button_id(btn_idx) {
                     if uinput_buttons.contains(&btn_id) {
-                        to_strip.push((action_id.clone(), btn_id));
+                        let pair = (action_id.clone(), btn_id);
+                        if !to_strip.contains(&pair) {
+                            to_strip.push(pair);
+                        }
                     }
                 }
             }
@@ -1374,10 +1625,7 @@ pub fn install_wt_to_dir(
         report.backup_path = backup_file_if_exists(&dest_path)?;
     }
 
-    fs::write(&dest_path, doc.to_blk()).map_err(|source| GameError::Io {
-        path: dest_path.clone(),
-        source,
-    })?;
+    atomic_write_file(&dest_path, doc.to_blk().as_bytes())?;
     report.output_path = Some(dest_path.clone());
     Ok(dest_path)
 }
@@ -1417,9 +1665,23 @@ impl WarThunderAdapter {
         if let Some(path) = file_path {
             return WarThunderBlkDocument::load_from_file(path);
         }
-        for inst in detect_wt_installations() {
-            if let Some(active) = inst.active_file {
-                return WarThunderBlkDocument::load_from_file(active);
+        let installations = detect_wt_installations();
+        Self::resolve_wt_doc_from_installations(&installations)
+    }
+
+    fn resolve_wt_doc_from_installations(
+        installations: &[GameInstallation],
+    ) -> Result<WarThunderBlkDocument, GameError> {
+        for inst in installations {
+            if let Some(active) = &inst.active_file {
+                if let Ok(doc) = WarThunderBlkDocument::load_from_file(active) {
+                    return Ok(doc);
+                }
+            }
+            for f in &inst.files {
+                if let Ok(doc) = WarThunderBlkDocument::load_from_file(&f.path) {
+                    return Ok(doc);
+                }
             }
         }
         WarThunderBlkDocument::builtin_template()
@@ -1466,10 +1728,7 @@ impl GameAdapter for WarThunderAdapter {
         if opts.create_backup {
             report.backup_path = backup_file_if_exists(output_path)?;
         }
-        fs::write(output_path, doc.to_blk()).map_err(|source| GameError::Io {
-            path: output_path.to_path_buf(),
-            source,
-        })?;
+        atomic_write_file(output_path, doc.to_blk().as_bytes())?;
         report.output_path = Some(output_path.to_path_buf());
         Ok(report)
     }
@@ -1708,5 +1967,418 @@ controls{
         assert!(inst.active_file.is_some());
 
         let _ = fs::remove_dir_all(&wt_dir);
+    }
+
+    #[test]
+    fn blk_parser_handles_utf8_and_dagor_space_separated_values() {
+        let blk = r#"
+controls{
+  version:i=5
+  basePreset:t="DagorTest"
+  label:t=señal_ñ // inline comment
+  pos:p2=0.5, 0.5
+  color:c=255, 255, 255, 255
+  tm:m=[[1, 0, 0] [0, 1, 0] [0, 0, 1] [0, 0, 0]]
+  hotkeys{
+    ID_FLAPS{
+      keyboardKey:i=33
+    }
+    ID_COMBO{
+      event{ keyboardKey:i=42 keyboardKey:i=29 keyboardKey:i=34 }
+    }
+  }
+}
+"#;
+        let doc = WarThunderBlkDocument::parse(blk).expect("Dagor values and UTF-8 parse cleanly");
+        assert_eq!(doc.base_preset, "DagorTest");
+        assert_eq!(
+            doc.hotkeys.get("ID_FLAPS").unwrap().chords[0].to_x56_keys(),
+            vec!["F"]
+        );
+        assert_eq!(
+            doc.hotkeys.get("ID_COMBO").unwrap().chords[0].to_x56_keys(),
+            vec!["LCtrl", "LShift", "G"]
+        );
+    }
+
+    #[test]
+    fn merges_sibling_hotkey_blocks_direct_chords_and_strips_all_siblings() {
+        let blk = r#"
+controls{
+  version:i=5
+  basePreset:t="Siblings"
+  hotkeys{
+    ID_FIRE_MGUNS{
+      joyButton:i=0
+    }
+    ID_FIRE_MGUNS{
+      keyboardKey:i=57
+    }
+    ID_FIRE_MGUNS{
+      joyButton:i=0
+    }
+    ID_OPEN_COCKPIT{
+      keyboardKey:i=29
+      keyboardKey:i=34
+    }
+    ID_GEAR{
+      keyboardKey:i=34
+    }
+    ID_GEAR{
+      keyboardKey:i=35
+    }
+  }
+}
+"#;
+        let mut doc = WarThunderBlkDocument::parse(blk).unwrap();
+        let mguns = doc.hotkeys.get("ID_FIRE_MGUNS").unwrap();
+        assert_eq!(mguns.joy_buttons, vec![0]);
+        assert_eq!(mguns.chords.len(), 1);
+        assert_eq!(mguns.chords[0].to_x56_keys(), vec!["Space"]);
+
+        let cockpit = doc.hotkeys.get("ID_OPEN_COCKPIT").unwrap();
+        assert_eq!(cockpit.chords.len(), 1);
+        assert_eq!(cockpit.chords[0].to_x56_keys(), vec!["LCtrl", "G"]);
+
+        let stripped = doc
+            .strip_joy_button_from_action("ID_FIRE_MGUNS", "stick_trigger")
+            .unwrap();
+        assert!(stripped);
+        let mguns_after = doc.hotkeys.get("ID_FIRE_MGUNS").unwrap();
+        assert!(mguns_after.joy_buttons.is_empty());
+        assert_eq!(mguns_after.chords.len(), 1);
+        assert_eq!(mguns_after.chords[0].to_x56_keys(), vec!["Space"]);
+
+        // Updating keyboard binding strips stale keyboardKey across all sibling ID_GEAR blocks
+        let new_gear = WtKeyChord::from_x56_keys(&["LAlt".into(), "G".into()]).unwrap();
+        doc.set_action_keyboard_binding("ID_GEAR", &new_gear)
+            .unwrap();
+        let gear_after = doc.hotkeys.get("ID_GEAR").unwrap();
+        assert_eq!(gear_after.chords, vec![new_gear]);
+    }
+
+    #[test]
+    fn dik_scancodes_extended_keys_and_duplicate_modifier_chords() {
+        let chord = WtKeyChord::from_x56_keys(&["RCtrl".into(), "Up".into()]).unwrap();
+        assert_eq!(chord.modifiers, vec![157]);
+        assert_eq!(chord.key, 200);
+        assert_eq!(chord.to_x56_keys(), vec!["RCtrl", "Up"]);
+
+        for (name, expected_dik) in [
+            ("KPEnter", 156),
+            ("RCtrl", 157),
+            ("KPSlash", 181),
+            ("RAlt", 184),
+            ("Pause", 197),
+            ("Home", 199),
+            ("Up", 200),
+            ("PageUp", 201),
+            ("Left", 203),
+            ("Right", 205),
+            ("End", 207),
+            ("Down", 208),
+            ("PageDown", 209),
+            ("Insert", 210),
+            ("Delete", 211),
+            ("Meta", 219),
+            ("RMeta", 220),
+        ] {
+            let single = WtKeyChord::from_x56_keys(&[name.into()]).unwrap();
+            assert_eq!(single.key, expected_dik, "{name}");
+            assert_eq!(single.to_x56_keys(), vec![name]);
+        }
+
+        let dup = WtKeyChord::from_x56_keys(&["LCtrl".into(), "LCtrl".into()]).unwrap();
+        assert_eq!(dup.key, 29);
+        assert!(dup.modifiers.is_empty());
+        assert_eq!(dup.to_x56_keys(), vec!["LCtrl"]);
+
+        let dup_dik = WtKeyChord::from_scancodes(&[157, 157]).unwrap();
+        assert_eq!(dup_dik.key, 157);
+        assert!(dup_dik.modifiers.is_empty());
+        assert_eq!(dup_dik.to_x56_keys(), vec!["RCtrl"]);
+    }
+
+    #[test]
+    fn device_mapping_maps_stick_throttle_u16_and_preserves_other_controllers() {
+        let blk = r#"
+controls{
+  version:i=5
+  basePreset:t="MultiDevice"
+  hotkeys{
+    ID_VKB_FIRE{
+      joyButton:i=0
+    }
+    ID_X56_TRIGGER{
+      joyButton:i=250
+    }
+    ID_X56_HAT{
+      joyButton:i=257
+    }
+    ID_X56_GEAR{
+      joyButton:i=290
+    }
+  }
+  deviceMapping{
+    joystick{
+      connected:b=yes
+      devId:t="231D:0200"
+      buttonsOffset:i=0
+      buttonsCount:i=32
+      name:t="VKBsim Gladiator EVO"
+    }
+    joystick{
+      connected:b=yes
+      devId:t="0738:2221"
+      buttonsOffset:i=250
+      buttonsCount:i=33
+      name:t="Saitek Pro Flight X-56 Rhino Stick"
+    }
+    joystick{
+      connected:b=yes
+      devId:t="0738:A221"
+      buttonsOffset:i=283
+      buttonsCount:i=33
+      name:t="Saitek Pro Flight X-56 Rhino Throttle"
+    }
+  }
+}
+"#;
+        let doc = WarThunderBlkDocument::parse(blk).unwrap();
+        assert_eq!(doc.joy_button_to_button_id(0), None);
+        assert_eq!(
+            doc.joy_button_to_button_id(250).as_deref(),
+            Some("stick_trigger")
+        );
+        assert_eq!(
+            doc.joy_button_to_button_id(257).as_deref(),
+            Some("stick_h1_right")
+        );
+        assert_eq!(
+            doc.joy_button_to_button_id(290).as_deref(),
+            Some("thr_sw_3")
+        );
+
+        let mut prof = FullProfile::new("MultiDevice");
+        let prog = prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        prog.set_cell(
+            ModeSlot::M1,
+            CommandCell {
+                button_id: "stick_trigger".into(),
+                name: "Trigger".into(),
+                keys: vec!["Space".into()],
+                ..CommandCell::default()
+            },
+        );
+        prog.set_cell(
+            ModeSlot::M1,
+            CommandCell {
+                button_id: "stick_h1_right".into(),
+                name: "Hat1R".into(),
+                keys: vec!["H".into()],
+                ..CommandCell::default()
+            },
+        );
+        prog.set_cell(
+            ModeSlot::M1,
+            CommandCell {
+                button_id: "thr_sw_3".into(),
+                name: "Gear".into(),
+                keys: vec!["G".into()],
+                ..CommandCell::default()
+            },
+        );
+
+        let audit = audit_profile_against_wt(&prof, &doc);
+        assert_eq!(audit.interface0_conflicts.len(), 3);
+        let (exported, exp_rep) =
+            export_profile_to_wt(&prof, &doc, &GameExportOptions::default()).unwrap();
+        assert_eq!(exp_rep.conflicts_stripped.len(), 3);
+        // VKB joyButton:i=0 untouched!
+        assert_eq!(
+            exported.hotkeys.get("ID_VKB_FIRE").unwrap().joy_buttons,
+            vec![0]
+        );
+        assert!(exported
+            .hotkeys
+            .get("ID_X56_TRIGGER")
+            .unwrap()
+            .joy_buttons
+            .is_empty());
+        assert!(exported
+            .hotkeys
+            .get("ID_X56_HAT")
+            .unwrap()
+            .joy_buttons
+            .is_empty());
+        assert!(exported
+            .hotkeys
+            .get("ID_X56_GEAR")
+            .unwrap()
+            .joy_buttons
+            .is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_action_id_in_set_action_keyboard_binding() {
+        let mut doc = WarThunderBlkDocument::builtin_template().unwrap();
+        let chord = WtKeyChord::from_x56_keys(&["G".into()]).unwrap();
+        for bad in [
+            "",
+            "   ",
+            "ID FOO",
+            "ID_FOO{bad=1}",
+            "ID_FOO}bar",
+            "ID_FOO=1",
+            "ID_FOO\nID_BAR",
+            "ID_FOO:t",
+            "ID_FOO;bar",
+        ] {
+            assert!(
+                doc.set_action_keyboard_binding(bad, &chord).is_err(),
+                "expected rejection for '{bad}'"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_wt_doc_skips_binary_blk_and_detect_dedups_parent_child() {
+        let unique = format!(
+            "x56linux_wt_edge_{}_{}",
+            std::process::id(),
+            unix_timestamp_secs()
+        );
+        let wt_root = std::env::temp_dir().join(unique);
+        let prod_dir = wt_root.join("Saves/999/production");
+        fs::create_dir_all(&prod_dir).unwrap();
+        fs::write(prod_dir.join("machine.blk"), [0xff, 0xfe, 0x00, 0x01, 0x80]).unwrap();
+        fs::write(prod_dir.join("controls.blk"), BUILTIN_WT_TEMPLATE_BLK).unwrap();
+
+        let mut candidates = Vec::new();
+        collect_wt_saves_production_dirs(&wt_root, "Test", &mut candidates);
+        // Simulate parent also added explicitly
+        candidates.push((wt_root.clone(), "Custom".to_string()));
+        let insts = inspect_wt_candidate_dirs(candidates);
+        assert_eq!(insts.len(), 1);
+        assert_eq!(insts[0].config_dir, prod_dir);
+
+        // resolve_wt_doc_from_installations skips binary machine.blk and loads controls.blk
+        let mut bin_first = insts.clone();
+        bin_first[0].active_file = Some(prod_dir.join("machine.blk"));
+        let resolved =
+            WarThunderAdapter::resolve_wt_doc_from_installations(&bin_first).expect("skips binary");
+        assert_eq!(resolved.base_preset, "X56DeckWarThunder");
+
+        // All binary -> falls back to builtin template
+        let mut only_bin = insts;
+        only_bin[0].files.retain(|f| f.file_name == "machine.blk");
+        only_bin[0].active_file = Some(prod_dir.join("machine.blk"));
+        let fallback = WarThunderAdapter::resolve_wt_doc_from_installations(&only_bin)
+            .expect("falls back to builtin template");
+        assert_eq!(fallback.base_preset, "X56DeckWarThunder");
+
+        let _ = fs::remove_dir_all(&wt_root);
+    }
+
+    #[test]
+    fn native_button_guards_preserve_interface0_and_other_games() {
+        let doc = WarThunderBlkDocument::builtin_template().unwrap();
+        let mut prof = FullProfile::new("WT Native");
+        let prog = prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        prog.set_binding_mode("stick_trigger", BindingMode::Joystick);
+
+        let mut trig = CommandCell {
+            button_id: "stick_trigger".into(),
+            name: "Trigger".into(),
+            keys: vec!["Space".into()],
+            ..CommandCell::default()
+        };
+        trig.set_actions_for_game(WT_GAME_SLUG, vec!["ID_FIRE_MGUNS".into()]);
+        trig.set_actions_for_game("elite_dangerous", vec!["PrimaryFire".into()]);
+        prog.set_cell(ModeSlot::M1, trig);
+
+        let audit = audit_profile_against_wt(&prof, &doc);
+        assert!(audit.interface0_conflicts.is_empty());
+        assert!(audit.missing_keys.is_empty());
+        assert!(audit.is_clean());
+        assert!(audit
+            .native_hold_buttons
+            .iter()
+            .any(|h| h.button_id == "stick_trigger"));
+
+        // Export never strips joyButton:i=0 on native stick_trigger
+        let (exported, exp_rep) =
+            export_profile_to_wt(&prof, &doc, &GameExportOptions::default()).unwrap();
+        assert!(exp_rep.conflicts_stripped.is_empty());
+        assert_eq!(
+            exported.hotkeys.get("ID_FIRE_MGUNS").unwrap().joy_buttons,
+            vec![0]
+        );
+
+        // ImportToMode { overwrite: false } skips configured native cell even without keys
+        let mut nat_only_prof = FullProfile::new("WT Native Empty Keys");
+        let np = nat_only_prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        np.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        let mut cell_no_keys = CommandCell {
+            button_id: "stick_trigger".into(),
+            name: "Native Fire".into(),
+            ..CommandCell::default()
+        };
+        cell_no_keys.set_actions_for_game("elite_dangerous", vec!["PrimaryFire".into()]);
+        np.set_cell(ModeSlot::M1, cell_no_keys);
+
+        let doc_kb_on_joy = WarThunderBlkDocument::parse(
+            r#"controls{
+  version:i=5
+  basePreset:t="Test"
+  hotkeys{
+    ID_FIRE_MGUNS{
+      joyButton:i=0
+      keyboardKey:i=57
+    }
+  }
+}"#,
+        )
+        .unwrap();
+
+        let skip_rep = import_wt_into_profile(
+            &mut nat_only_prof,
+            &doc_kb_on_joy,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(skip_rep.cells_skipped, 1);
+
+        let ow_rep = import_wt_into_profile(
+            &mut nat_only_prof,
+            &doc_kb_on_joy,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(ow_rep.cells_imported, 1);
+        let prog_after = nat_only_prof.programming.as_ref().unwrap();
+        assert!(!prog_after.is_native_button("stick_trigger"));
+        let updated = prog_after.get_cell(ModeSlot::M1, "stick_trigger").unwrap();
+        assert_eq!(
+            updated.actions_for_game("elite_dangerous"),
+            vec!["PrimaryFire"]
+        );
+        assert_eq!(
+            updated.actions_for_game(WT_GAME_SLUG),
+            vec!["ID_FIRE_MGUNS"]
+        );
+        assert_eq!(updated.keys, vec!["Space"]);
     }
 }

@@ -120,48 +120,53 @@
 	</key>
 	<key n="108">
 		<name>l</name>
-		<mod-ctrl/>
-		<desc>Toggle landing lights</desc>
-		<binding>
-			<command>property-toggle</command>
-			<property>/controls/lighting/landing-lights</property>
-		</binding>
+		<mod-ctrl>
+			<desc>Toggle landing lights</desc>
+			<binding>
+				<command>property-toggle</command>
+				<property>/controls/lighting/landing-lights</property>
+			</binding>
+		</mod-ctrl>
 	</key>
 	<key n="110">
 		<name>n</name>
-		<mod-alt/>
-		<desc>Toggle nav lights</desc>
-		<binding>
-			<command>property-toggle</command>
-			<property>/controls/lighting/nav-lights</property>
-		</binding>
+		<mod-alt>
+			<desc>Toggle nav lights</desc>
+			<binding>
+				<command>property-toggle</command>
+				<property>/controls/lighting/nav-lights</property>
+			</binding>
+		</mod-alt>
 	</key>
 	<key n="97">
 		<name>a</name>
-		<mod-ctrl/>
-		<desc>Toggle autopilot altitude hold</desc>
-		<binding>
-			<command>nasal</command>
-			<script>autopilot.toggleAltHold()</script>
-		</binding>
+		<mod-ctrl>
+			<desc>Toggle autopilot altitude hold</desc>
+			<binding>
+				<command>nasal</command>
+				<script>autopilot.toggleAltHold()</script>
+			</binding>
+		</mod-ctrl>
 	</key>
 	<key n="104">
 		<name>h</name>
-		<mod-ctrl/>
-		<desc>Toggle autopilot heading hold</desc>
-		<binding>
-			<command>nasal</command>
-			<script>autopilot.toggleHeadingHold()</script>
-		</binding>
+		<mod-ctrl>
+			<desc>Toggle autopilot heading hold</desc>
+			<binding>
+				<command>nasal</command>
+				<script>autopilot.toggleHeadingHold()</script>
+			</binding>
+		</mod-ctrl>
 	</key>
 	<key n="109">
 		<name>m</name>
-		<mod-shift/>
-		<desc>Mixture rich</desc>
-		<binding>
-			<command>nasal</command>
-			<script>controls.adjMixture(1)</script>
-		</binding>
+		<mod-shift>
+			<desc>Mixture rich</desc>
+			<binding>
+				<command>nasal</command>
+				<script>controls.adjMixture(1)</script>
+			</binding>
+		</mod-shift>
 	</key>
 	<key n="32">
 		<name>Space</name>

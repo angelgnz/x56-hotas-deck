@@ -11,14 +11,17 @@ use std::path::{Path, PathBuf};
 
 use x56_hid::DeviceKind;
 
-use crate::buttons::{catalog_for_device, CommandCell, ModeSlot};
+use crate::buttons::{catalog_for_device, BindingMode, CommandCell, ModeSlot};
 use crate::profile::FullProfile;
 
 use super::common::{
-    backup_file_if_exists, dedup_canonical_dirs, sanitize_file_stem, scancode_to_x56_key,
-    x56_key_to_scancode,
+    atomic_write_file, backup_file_if_exists, dedup_canonical_dirs, detect_x56_device_kind,
+    sanitize_file_stem, scancode_to_x56_key, x56_key_to_scancode,
 };
 use super::elite::ImportMode;
+use super::xml::{
+    direct_children, find_root_element, replace_or_insert_attr, xml_escape_text, xml_unescape, Span,
+};
 use super::{
     ActionMismatch, CellActionLink, GameAdapter, GameAuditReport, GameBindingFile,
     GameCapabilities, GameDescriptor, GameError, GameExportOptions, GameExportReport, GameId,
@@ -37,21 +40,45 @@ const FG_GAME_SLUG: &str = "flightgear";
 // ---------------------------------------------------------------------------
 
 /// Detecta carpetas de configuración de entrada de FlightGear (`X56_FG_DIR` y `~/.fgfs/Input/*`).
+///
+/// Prioriza `Input/Keyboard` frente a `Input/Joysticks` y evita duplicar el directorio padre
+/// `Input/` cuando ya existe alguno de sus subdirectorios estándar.
 pub fn detect_fg_installations() -> Vec<GameInstallation> {
+    let custom_dir = std::env::var("X56_FG_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let home_dir = std::env::var("HOME").ok().map(PathBuf::from);
+    detect_fg_installations_from(custom_dir.as_deref(), home_dir.as_deref())
+}
+
+fn detect_fg_installations_from(
+    custom_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Vec<GameInstallation> {
     let mut candidate_dirs: Vec<(PathBuf, String)> = Vec::new();
 
-    if let Ok(env_dir) = std::env::var("X56_FG_DIR") {
-        let trimmed = env_dir.trim();
-        if !trimmed.is_empty() {
-            candidate_dirs.push((PathBuf::from(trimmed), "Custom".to_string()));
-        }
+    if let Some(dir) = custom_dir {
+        candidate_dirs.push((dir.to_path_buf(), "Custom".to_string()));
     }
 
-    if let Ok(home) = std::env::var("HOME") {
-        let fgfs_input = PathBuf::from(home).join(".fgfs").join("Input");
-        candidate_dirs.push((fgfs_input.join("Joysticks"), "Linux Nativo".to_string()));
-        candidate_dirs.push((fgfs_input.join("Keyboard"), "Linux Nativo".to_string()));
-        candidate_dirs.push((fgfs_input, "Linux Nativo".to_string()));
+    if let Some(home) = home_dir {
+        let fgfs_input = home.join(".fgfs").join("Input");
+        let keyboard_dir = fgfs_input.join("Keyboard");
+        let joysticks_dir = fgfs_input.join("Joysticks");
+        let has_keyboard = keyboard_dir.is_dir();
+        let has_joysticks = joysticks_dir.is_dir();
+
+        if has_keyboard {
+            candidate_dirs.push((keyboard_dir, "Linux Nativo".to_string()));
+        }
+        if has_joysticks {
+            candidate_dirs.push((joysticks_dir, "Linux Nativo".to_string()));
+        }
+        if !has_keyboard && !has_joysticks && fgfs_input.is_dir() {
+            candidate_dirs.push((fgfs_input, "Linux Nativo".to_string()));
+        }
     }
 
     let mut installations = Vec::new();
@@ -156,10 +183,10 @@ pub fn inspect_fg_dir(dir: &Path, runtime_tag: &str) -> Result<GameInstallation,
 }
 
 // ---------------------------------------------------------------------------
-// Traducción de teclas FlightGear (<key n="..."> + <mod-*/>) <-> x56linux
+// Traducción de teclas FlightGear (<key n="..."> + <mod-*>) <-> x56linux
 // ---------------------------------------------------------------------------
 
-/// Acorde de teclado de FlightGear con modificadores `<mod-ctrl/>`, `<mod-shift/>`, `<mod-alt/>`.
+/// Acorde de teclado de FlightGear con modificadores `<mod-ctrl>`, `<mod-shift>`, `<mod-alt>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FgKeyChord {
     pub key: String,
@@ -258,6 +285,22 @@ fn canonical_x56_from_token(tok: &str) -> Option<String> {
         "escape" => "ESC",
         "del" => "DELETE",
         "ins" => "INSERT",
+        "kp_0" | "kp-0" => "KP0",
+        "kp_1" | "kp-1" => "KP1",
+        "kp_2" | "kp-2" => "KP2",
+        "kp_3" | "kp-3" => "KP3",
+        "kp_4" | "kp-4" => "KP4",
+        "kp_5" | "kp-5" | "kp_begin" | "kp-begin" => "KP5",
+        "kp_6" | "kp-6" => "KP6",
+        "kp_7" | "kp-7" => "KP7",
+        "kp_8" | "kp-8" => "KP8",
+        "kp_9" | "kp-9" => "KP9",
+        "kp_enter" | "kp-enter" => "KPENTER",
+        "kp_add" | "kp-add" | "kp_plus" | "kp-plus" | "+" => "KPPLUS",
+        "kp_subtract" | "kp-subtract" | "kp_minus" | "kp-minus" => "KPMINUS",
+        "kp_multiply" | "kp-multiply" | "kp_asterisk" | "kp-asterisk" | "*" => "KPASTERISK",
+        "kp_divide" | "kp-divide" | "kp_slash" | "kp-slash" => "KPSLASH",
+        "kp_decimal" | "kp-decimal" | "kp_dot" | "kp-dot" => "KPDOT",
         _ => trimmed,
     };
     x56_key_to_scancode(normalized)
@@ -273,7 +316,7 @@ fn x56_to_fg_key(canonical: &str) -> Option<(u16, String)> {
         "Space" => (32, "Space".to_string()),
         "Backspace" => (8, "Backspace".to_string()),
         "Delete" => (127, "Delete".to_string()),
-        "Pause" => (19, "Pause".to_string()),
+        "Pause" => (275, "Pause".to_string()),
         "F1" => (257, "F1".to_string()),
         "F2" => (258, "F2".to_string()),
         "F3" => (259, "F3".to_string()),
@@ -295,6 +338,22 @@ fn x56_to_fg_key(canonical: &str) -> Option<(u16, String)> {
         "Home" => (362, "Home".to_string()),
         "End" => (363, "End".to_string()),
         "Insert" => (364, "Insert".to_string()),
+        "KP0" => (48, "KP0".to_string()),
+        "KP1" => (49, "KP1".to_string()),
+        "KP2" => (50, "KP2".to_string()),
+        "KP3" => (51, "KP3".to_string()),
+        "KP4" => (52, "KP4".to_string()),
+        "KP5" => (53, "KP5".to_string()),
+        "KP6" => (54, "KP6".to_string()),
+        "KP7" => (55, "KP7".to_string()),
+        "KP8" => (56, "KP8".to_string()),
+        "KP9" => (57, "KP9".to_string()),
+        "KPDot" => (46, "KPDot".to_string()),
+        "KPEnter" => (13, "KPEnter".to_string()),
+        "KPPlus" => (43, "KPPlus".to_string()),
+        "KPMinus" => (45, "KPMinus".to_string()),
+        "KPAsterisk" => (42, "KPAsterisk".to_string()),
+        "KPSlash" => (47, "KPSlash".to_string()),
         other => {
             let mut chars = other.chars();
             let ch = chars.next()?;
@@ -308,20 +367,68 @@ fn x56_to_fg_key(canonical: &str) -> Option<(u16, String)> {
     Some(code_and_name)
 }
 
-pub fn fg_key_to_x56(code: Option<u16>, fg_name: Option<&str>) -> Option<String> {
-    if let Some(name) = fg_name {
-        if let Some(canon) = canonical_x56_from_token(name) {
-            return Some(canon);
+/// Decodifica un par `(n, <name>)` de FlightGear en un [`FgKeyChord`], respetando las
+/// convenciones nativas de `keyboard.xml` (`n="1".."26"` -> `Ctrl+A..Z`, `n="65".."90"` ->
+/// `Shift+A..Z`, `n="275"` -> `Pause`, `n="309"` / `KP*` -> numpad).
+pub fn fg_key_to_chord(code: Option<u16>, fg_name: Option<&str>) -> Option<FgKeyChord> {
+    let trimmed_name = fg_name.map(str::trim).filter(|s| !s.is_empty());
+
+    // 1. Nombres explícitos con prefijo Ctrl-/Ctrl+ (p. ej. `Ctrl-A`, `Ctrl-H`, `Ctrl-I`, `Ctrl-M`, `Ctrl-S`).
+    if let Some(name) = trimmed_name {
+        let low = name.to_ascii_lowercase();
+        if let Some(rest) = low
+            .strip_prefix("ctrl-")
+            .or_else(|| low.strip_prefix("ctrl+"))
+        {
+            if let Some(canon) = canonical_x56_from_token(rest) {
+                return Some(FgKeyChord::new(canon, true, false, false));
+            }
         }
     }
-    let code = code?;
-    let special = match code {
+
+    // 2. Códigos de tecla de FlightGear con semántica de modificador o tecla especial unívoca.
+    if let Some(c) = code {
+        match c {
+            275 => return Some(FgKeyChord::new("Pause", false, false, false)),
+            309 => return Some(FgKeyChord::new("KP5", false, false, false)),
+            // Ctrl+A..Z (excluye Backspace=8, Tab=9, Enter=13 salvo que `<name>` indicara Ctrl-H/I/M arriba).
+            1..=7 | 10..=12 | 14..=26 => {
+                let letter = (b'A' + (c as u8 - 1)) as char;
+                return Some(FgKeyChord::new(letter.to_string(), true, false, false));
+            }
+            // Letras mayúsculas ASCII (`A`..`Z`): implican Shift en FlightGear.
+            65..=90 => {
+                let letter = (c as u8) as char;
+                return Some(FgKeyChord::new(letter.to_string(), false, true, false));
+            }
+            _ => {}
+        }
+    }
+
+    // 3. Nombre explícito en `<name>` (preserva `KP0..KP9`, `KPEnter`, `KPPlus`, `Space`, etc.).
+    if let Some(name) = trimmed_name {
+        if name.len() == 1 {
+            if let Some(ch) = name.chars().next() {
+                if ch.is_ascii_uppercase() && code.is_none() {
+                    return Some(FgKeyChord::new(ch.to_string(), false, true, false));
+                }
+            }
+        }
+        if let Some(canon) = canonical_x56_from_token(name) {
+            return Some(FgKeyChord::new(canon, false, false, false));
+        }
+    }
+
+    // 4. Código numérico restante (`Backspace`, `Tab`, `Enter`, `Esc`, `Space`, `F1..F12`, flechas, ASCII).
+    let c = code?;
+    let special = match c {
         8 => "Backspace",
         9 => "Tab",
         13 => "Enter",
-        19 | 275 => "Pause",
         27 => "Esc",
         32 => "Space",
+        42 => "KPAsterisk",
+        43 => "KPPlus",
         127 => "Delete",
         257 => "F1",
         258 => "F2",
@@ -345,17 +452,25 @@ pub fn fg_key_to_x56(code: Option<u16>, fg_name: Option<&str>) -> Option<String>
         363 => "End",
         364 => "Insert",
         33..=126 => {
-            let ch = (code as u8) as char;
-            return canonical_x56_from_token(&ch.to_string());
+            let ch = (c as u8) as char;
+            let canon = canonical_x56_from_token(&ch.to_string())?;
+            return Some(FgKeyChord::new(canon, false, false, false));
         }
         _ => return None,
     };
-    Some(special.to_string())
+    Some(FgKeyChord::new(special, false, false, false))
+}
+
+pub fn fg_key_to_x56(code: Option<u16>, fg_name: Option<&str>) -> Option<String> {
+    fg_key_to_chord(code, fg_name).map(|c| c.key)
 }
 
 /// Detecta el tipo de unidad X56 a partir de `<name>` de FlightGear.
 pub fn detect_x56_kind_from_fg_names(names: &[String]) -> DeviceKind {
     for name in names {
+        if let Some(kind) = detect_x56_device_kind(name) {
+            return kind;
+        }
         if name.to_ascii_lowercase().contains("throttle") {
             return DeviceKind::Throttle;
         }
@@ -453,298 +568,106 @@ pub struct FlightGearDocument {
     pub keys: Vec<FgKeyEntry>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Span {
-    name_start: usize,
-    name_end: usize,
-    open_end: usize,
-    inner_start: usize,
-    inner_end: usize,
-    full_start: usize,
-    full_end: usize,
-    self_closing: bool,
-}
-
-fn find_closing_quote(s: &str, quote: char, start: usize) -> Option<usize> {
-    s[start..].find(quote).map(|off| start + off)
-}
-
-fn find_tag_end(xml: &str, start: usize) -> Option<usize> {
-    let mut i = start;
-    let bytes = xml.as_bytes();
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' || b == b'\'' {
-            if let Some(end_q) = find_closing_quote(xml, b as char, i + 1) {
-                i = end_q + 1;
-                continue;
-            }
-            return None;
-        }
-        if b == b'>' {
-            return Some(i + 1);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn extract_attr(tag_text: &str, attr_name: &str) -> Option<String> {
-    let bytes = tag_text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' || b == b'\'' {
-            if let Some(end_q) = find_closing_quote(tag_text, b as char, i + 1) {
-                i = end_q + 1;
-                continue;
-            }
-            return None;
-        }
-        if let Some(rest) = tag_text[i..].strip_prefix(attr_name) {
-            let prev_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
-            let after_ws = rest.trim_start();
-            if prev_ok && after_ws.starts_with('=') {
-                let after_eq = after_ws[1..].trim_start();
-                if let Some(quote) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'') {
-                    let val_start = tag_text.len() - after_eq.len() + 1;
-                    if let Some(val_end) = find_closing_quote(tag_text, quote, val_start) {
-                        return Some(tag_text[val_start..val_end].to_string());
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
-fn xml_escape_text(val: &str) -> String {
-    val.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-fn replace_or_insert_attr(open_tag: &str, attr_name: &str, value: &str) -> String {
-    let bytes = open_tag.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' || b == b'\'' {
-            if let Some(end_q) = find_closing_quote(open_tag, b as char, i + 1) {
-                i = end_q + 1;
-                continue;
-            }
-            break;
-        }
-        if let Some(rest) = open_tag[i..].strip_prefix(attr_name) {
-            let prev_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
-            let after_ws = rest.trim_start();
-            if prev_ok && after_ws.starts_with('=') {
-                let after_eq = after_ws[1..].trim_start();
-                if let Some(quote) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'') {
-                    let val_start = open_tag.len() - after_eq.len() + 1;
-                    if let Some(val_end) = find_closing_quote(open_tag, quote, val_start) {
-                        return format!(
-                            "{}{}{}",
-                            &open_tag[..val_start],
-                            value,
-                            &open_tag[val_end..]
-                        );
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-
-    if let Some(slash_gt) = open_tag.rfind("/>") {
-        format!(
-            "{} {attr_name}=\"{value}\" />",
-            open_tag[..slash_gt].trim_end()
-        )
-    } else if let Some(gt) = open_tag.rfind('>') {
-        format!("{} {attr_name}=\"{value}\">", &open_tag[..gt])
-    } else {
-        open_tag.to_string()
-    }
-}
-
-fn skip_ws_and_specials(xml: &str, mut pos: usize) -> Result<usize, GameError> {
-    loop {
-        while pos < xml.len() && xml.as_bytes()[pos].is_ascii_whitespace() {
-            pos += 1;
-        }
-        if xml[pos..].starts_with("<?") {
-            let end = xml[pos..]
-                .find("?>")
-                .ok_or_else(|| GameError::InvalidInput("unterminated XML PI".into()))?;
-            pos += end + 2;
-        } else if xml[pos..].starts_with("<!--") {
-            let end = xml[pos..]
-                .find("-->")
-                .ok_or_else(|| GameError::InvalidInput("unterminated XML comment".into()))?;
-            pos += end + 3;
-        } else {
-            break;
-        }
-    }
-    Ok(pos)
-}
-
-fn parse_element_at(xml: &str, start: usize) -> Result<Span, GameError> {
-    if !xml[start..].starts_with('<') {
-        return Err(GameError::InvalidInput(format!(
-            "expected '<' at byte {start}"
-        )));
-    }
-    let tag_end = find_tag_end(xml, start + 1)
-        .ok_or_else(|| GameError::InvalidInput(format!("unterminated tag at byte {start}")))?;
-    let tag_slice = &xml[start..tag_end];
-    let self_closing = tag_slice.trim_end().ends_with("/>");
-
-    let name_start = start + 1;
-    let mut name_end = name_start;
-    let bytes = xml.as_bytes();
-    while name_end < tag_end
-        && !bytes[name_end].is_ascii_whitespace()
-        && bytes[name_end] != b'>'
-        && bytes[name_end] != b'/'
-    {
-        name_end += 1;
-    }
-    if name_end == name_start {
-        return Err(GameError::InvalidInput(format!(
-            "empty tag name at byte {start}"
-        )));
-    }
-    let name = &xml[name_start..name_end];
-
-    if self_closing {
-        return Ok(Span {
-            name_start,
-            name_end,
-            open_end: tag_end,
-            inner_start: tag_end,
-            inner_end: tag_end,
-            full_start: start,
-            full_end: tag_end,
-            self_closing: true,
-        });
-    }
-
-    let mut cursor = tag_end;
-    let mut depth = 1usize;
-    while cursor < xml.len() {
-        let Some(lt_rel) = xml[cursor..].find('<') else {
-            return Err(GameError::InvalidInput(format!("unclosed <{name}> tag")));
-        };
-        let pos = cursor + lt_rel;
-        if xml[pos..].starts_with("<!--") {
-            let end = xml[pos..]
-                .find("-->")
-                .ok_or_else(|| GameError::InvalidInput("unterminated XML comment".into()))?;
-            cursor = pos + end + 3;
-            continue;
-        }
-        if xml[pos..].starts_with("<?") {
-            let end = xml[pos..]
-                .find("?>")
-                .ok_or_else(|| GameError::InvalidInput("unterminated XML PI".into()))?;
-            cursor = pos + end + 2;
-            continue;
-        }
-        let next_end = find_tag_end(xml, pos + 1)
-            .ok_or_else(|| GameError::InvalidInput(format!("unterminated tag at byte {pos}")))?;
-        let slice = &xml[pos..next_end];
-        if slice.starts_with("</") {
-            let close_name = slice[2..slice.len() - 1].trim();
-            if close_name == name {
-                depth -= 1;
-                if depth == 0 {
-                    return Ok(Span {
-                        name_start,
-                        name_end,
-                        open_end: tag_end,
-                        inner_start: tag_end,
-                        inner_end: pos,
-                        full_start: start,
-                        full_end: next_end,
-                        self_closing: false,
-                    });
-                }
-            }
-        } else if !slice.trim_end().ends_with("/>") {
-            let mut cn_end = pos + 1;
-            while cn_end < next_end
-                && !bytes[cn_end].is_ascii_whitespace()
-                && bytes[cn_end] != b'>'
-                && bytes[cn_end] != b'/'
-            {
-                cn_end += 1;
-            }
-            if &xml[pos + 1..cn_end] == name {
-                depth += 1;
-            }
-        }
-        cursor = next_end;
-    }
-
-    Err(GameError::InvalidInput(format!("unclosed <{name}> tag")))
-}
-
-fn direct_children(
-    xml: &str,
-    range_start: usize,
-    range_end: usize,
-) -> Result<Vec<Span>, GameError> {
-    let mut children = Vec::new();
-    let mut pos = range_start;
-    while pos < range_end {
-        pos = skip_ws_and_specials(xml, pos)?;
-        if pos >= range_end {
-            break;
-        }
-        if !xml[pos..].starts_with('<') {
-            if let Some(next_lt) = xml[pos..range_end].find('<') {
-                pos += next_lt;
-                continue;
-            }
-            break;
-        }
-        if xml[pos..].starts_with("</") {
-            break;
-        }
-        let elem = parse_element_at(xml, pos)?;
-        pos = elem.full_end;
-        children.push(elem);
-    }
-    Ok(children)
-}
-
 fn find_root_propertylist(xml: &str) -> Result<Span, GameError> {
-    let mut pos = skip_ws_and_specials(xml, 0)?;
-    while pos < xml.len() {
-        if xml[pos..].starts_with("<PropertyList") {
-            return parse_element_at(xml, pos);
+    find_root_element(xml, "PropertyList")
+}
+
+/// Extrae el texto interior de un elemento, des-escapando entidades XML y desenvolviendo
+/// secciones `<![CDATA[...]]>` (p. ej. scripts Nasal en FlightGear).
+fn extract_element_text(xml: &str, span: Span) -> String {
+    if span.self_closing {
+        return String::new();
+    }
+    let inner = span.inner(xml);
+    if !inner.contains("<![CDATA[") {
+        return xml_unescape(inner.trim());
+    }
+    let mut out = String::with_capacity(inner.len());
+    let mut rest = inner;
+    while let Some(start) = rest.find("<![CDATA[") {
+        if let Some(before) = rest.get(..start) {
+            out.push_str(&xml_unescape(before));
         }
-        if let Some(next_lt) = xml[pos + 1..].find('<') {
-            pos = skip_ws_and_specials(xml, pos + 1 + next_lt)?;
+        let after_open = rest.get(start + 9..).unwrap_or("");
+        if let Some(end) = after_open.find("]]>") {
+            if let Some(cdata) = after_open.get(..end) {
+                out.push_str(cdata);
+            }
+            rest = after_open.get(end + 3..).unwrap_or("");
         } else {
+            out.push_str(after_open);
+            rest = "";
             break;
         }
     }
-    Err(GameError::InvalidInput(
-        "missing <PropertyList> root element in FlightGear XML".into(),
-    ))
+    out.push_str(&xml_unescape(rest));
+    out.trim().to_string()
 }
 
-fn span_inner_trimmed(xml: &str, span: Span) -> String {
-    if span.self_closing {
-        String::new()
-    } else {
-        xml[span.inner_start..span.inner_end].trim().to_string()
+fn trim_leading_line_break(xml: &str, range_min: usize, pos: usize) -> usize {
+    let bytes = xml.as_bytes();
+    let mut rm_start = pos;
+    while rm_start > range_min
+        && bytes
+            .get(rm_start - 1)
+            .is_some_and(|&b| b == b' ' || b == b'\t')
+    {
+        rm_start -= 1;
     }
+    if rm_start > range_min && bytes.get(rm_start - 1) == Some(&b'\n') {
+        rm_start -= 1;
+        if rm_start > range_min && bytes.get(rm_start - 1) == Some(&b'\r') {
+            rm_start -= 1;
+        }
+    }
+    rm_start
+}
+
+fn detect_line_indent(xml: &str, pos: usize) -> String {
+    let prefix = xml.get(..pos).unwrap_or("");
+    let line_start = prefix.rfind('\n').map_or(0, |idx| idx + 1);
+    let line = prefix.get(line_start..).unwrap_or("");
+    line.chars()
+        .take_while(|&c| c == ' ' || c == '\t')
+        .collect()
+}
+
+fn detect_line_ending(xml: &str) -> &'static str {
+    if xml.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+fn reindent_xml_block(block: &str, target_indent: &str, eol: &str) -> String {
+    let lines: Vec<&str> = block.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    if lines.len() == 1 {
+        return format!("{target_indent}{}", lines[0].trim());
+    }
+    // Calcula la indentación común de las líneas 1.. para preservar la estructura interior.
+    let min_indent = lines
+        .iter()
+        .skip(1)
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.chars().take_while(|&c| c == ' ' || c == '\t').count())
+        .min()
+        .unwrap_or(0);
+
+    let mut out = Vec::with_capacity(lines.len());
+    out.push(format!("{target_indent}{}", lines[0].trim()));
+    for line in lines.iter().skip(1) {
+        if line.trim().is_empty() {
+            out.push(String::new());
+        } else {
+            let trimmed: String = line.chars().skip(min_indent).collect();
+            out.push(format!("{target_indent}{trimmed}"));
+        }
+    }
+    out.join(eol)
 }
 
 fn parse_binding_span(xml: &str, span: Span) -> Result<Option<FgBindingInfo>, GameError> {
@@ -755,8 +678,8 @@ fn parse_binding_span(xml: &str, span: Span) -> Result<Option<FgBindingInfo>, Ga
     let mut script = None;
     let mut property = None;
     for child in direct_children(xml, span.inner_start, span.inner_end)? {
-        let cname = &xml[child.name_start..child.name_end];
-        let val = span_inner_trimmed(xml, child);
+        let cname = child.name(xml);
+        let val = extract_element_text(xml, child);
         match cname {
             "command" => command = val,
             "script" if !val.is_empty() => script = Some(val),
@@ -782,7 +705,7 @@ fn collect_bindings_in_range(
 ) -> Result<Vec<FgBindingInfo>, GameError> {
     let mut out = Vec::new();
     for child in direct_children(xml, range_start, range_end)? {
-        let cname = &xml[child.name_start..child.name_end];
+        let cname = child.name(xml);
         if cname == "binding" {
             if let Some(info) = parse_binding_span(xml, child)? {
                 out.push(info);
@@ -802,9 +725,140 @@ fn collect_bindings_in_range(
     Ok(out)
 }
 
-fn parse_fg_key_span(xml: &str, key_span: Span) -> Result<Vec<FgKeyEntry>, GameError> {
-    let tag = &xml[key_span.full_start..key_span.open_end];
-    let code_opt = extract_attr(tag, "n").and_then(|s| s.trim().parse::<u16>().ok());
+/// Entrada de tecla localizada con sus metadatos de span para parcheo sin pérdidas.
+struct ParsedFgKeyEntry {
+    entry: FgKeyEntry,
+    /// Span del contenedor `<mod-*>` directo bajo `<key>` que origina esta entrada (`None` si es directa).
+    top_mod_span: Option<Span>,
+    /// Span del contenedor `<mod-*>` más interno que contiene el `<binding>` (`None` si es directa).
+    leaf_mod_span: Option<Span>,
+    /// `<desc>` efectivo de esta rama (si existe).
+    desc_text: Option<String>,
+    /// Fragmentos XML íntegros de `<binding>`, `<mod-up>`, `<mod-down>`, `<repeatable>` de esta rama.
+    body_chunks: Vec<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_fg_mod_container(
+    xml: &str,
+    mod_tag: &str,
+    mod_span: Span,
+    top_mod_span: Span,
+    code: u16,
+    fg_name: &str,
+    inherited_desc: &str,
+    base_chord: &FgKeyChord,
+    mods: (bool, bool, bool),
+    mod_path: &str,
+    out: &mut Vec<ParsedFgKeyEntry>,
+) -> Result<(), GameError> {
+    let (mut ctrl, mut shift, mut alt) = mods;
+    match mod_tag {
+        "mod-ctrl" => ctrl = true,
+        "mod-shift" => shift = true,
+        "mod-alt" => alt = true,
+        _ => {}
+    }
+
+    let mut local_desc = inherited_desc.to_string();
+    let mut explicit_desc: Option<String> = None;
+    let mut local_bindings = Vec::new();
+    let mut body_chunks = Vec::new();
+    let mut nested_mods: Vec<(String, Span)> = Vec::new();
+
+    for sub in direct_children(xml, mod_span.inner_start, mod_span.inner_end)? {
+        let sname = sub.name(xml);
+        match sname {
+            "desc" => {
+                let d = extract_element_text(xml, sub);
+                if !d.is_empty() {
+                    local_desc = d.clone();
+                    explicit_desc = Some(d);
+                }
+            }
+            "binding" => {
+                body_chunks.push(sub.full(xml).to_string());
+                if let Some(b) = parse_binding_span(xml, sub)? {
+                    local_bindings.push(b);
+                }
+            }
+            "mod-up" | "mod-down" | "repeatable" => {
+                body_chunks.push(sub.full(xml).to_string());
+            }
+            "mod-ctrl" | "mod-shift" | "mod-alt" => {
+                let has_nested = !sub.self_closing
+                    && !direct_children(xml, sub.inner_start, sub.inner_end)?.is_empty();
+                if has_nested {
+                    nested_mods.push((sname.to_string(), sub));
+                } else {
+                    match sname {
+                        "mod-ctrl" => ctrl = true,
+                        "mod-shift" => shift = true,
+                        "mod-alt" => alt = true,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !local_bindings.is_empty() || nested_mods.is_empty() {
+        let effective_desc = explicit_desc.or_else(|| {
+            if local_desc.is_empty() {
+                None
+            } else {
+                Some(local_desc.clone())
+            }
+        });
+        out.push(ParsedFgKeyEntry {
+            entry: FgKeyEntry {
+                code,
+                fg_name: fg_name.to_string(),
+                desc: local_desc.clone(),
+                chord: FgKeyChord::new(
+                    base_chord.key.clone(),
+                    base_chord.ctrl || ctrl,
+                    base_chord.shift || shift,
+                    base_chord.alt || alt,
+                ),
+                bindings: local_bindings,
+                nested_mod_tag: Some(mod_path.to_string()),
+            },
+            top_mod_span: Some(top_mod_span),
+            leaf_mod_span: Some(mod_span),
+            desc_text: effective_desc,
+            body_chunks,
+        });
+    }
+
+    for (child_mod_tag, child_span) in nested_mods {
+        let next_path = format!("{mod_path}/{child_mod_tag}");
+        parse_fg_mod_container(
+            xml,
+            &child_mod_tag,
+            child_span,
+            top_mod_span,
+            code,
+            fg_name,
+            &local_desc,
+            base_chord,
+            (ctrl, shift, alt),
+            &next_path,
+            out,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn parse_fg_key_span_detailed(
+    xml: &str,
+    key_span: Span,
+) -> Result<Vec<ParsedFgKeyEntry>, GameError> {
+    let code_opt = key_span
+        .attr(xml, "n")
+        .and_then(|s| s.trim().parse::<u16>().ok());
     let Some(code) = code_opt else {
         return Ok(Vec::new());
     };
@@ -819,17 +873,22 @@ fn parse_fg_key_span(xml: &str, key_span: Span) -> Result<Vec<FgKeyEntry>, GameE
     let mut marker_shift = false;
     let mut marker_alt = false;
     let mut direct_bindings = Vec::new();
+    let mut direct_body_chunks = Vec::new();
     let mut nested_mods: Vec<(String, Span)> = Vec::new();
 
     for ch in children {
-        let cname = &xml[ch.name_start..ch.name_end];
+        let cname = ch.name(xml);
         match cname {
-            "name" => fg_name = span_inner_trimmed(xml, ch),
-            "desc" => desc = span_inner_trimmed(xml, ch),
+            "name" => fg_name = extract_element_text(xml, ch),
+            "desc" => desc = extract_element_text(xml, ch),
             "binding" => {
+                direct_body_chunks.push(ch.full(xml).to_string());
                 if let Some(b) = parse_binding_span(xml, ch)? {
                     direct_bindings.push(b);
                 }
+            }
+            "mod-up" | "mod-down" | "repeatable" => {
+                direct_body_chunks.push(ch.full(xml).to_string());
             }
             "mod-ctrl" | "mod-shift" | "mod-alt" => {
                 let has_nested_content = !ch.self_closing
@@ -849,54 +908,143 @@ fn parse_fg_key_span(xml: &str, key_span: Span) -> Result<Vec<FgKeyEntry>, GameE
         }
     }
 
-    let Some(base_x56) =
-        fg_key_to_x56(Some(code), Some(fg_name.as_str()).filter(|s| !s.is_empty()))
+    let Some(base_chord) =
+        fg_key_to_chord(Some(code), Some(fg_name.as_str()).filter(|s| !s.is_empty()))
     else {
         return Ok(Vec::new());
     };
 
     let mut entries = Vec::new();
     if !direct_bindings.is_empty() || nested_mods.is_empty() {
-        entries.push(FgKeyEntry {
-            code,
-            fg_name: fg_name.clone(),
-            desc: desc.clone(),
-            chord: FgKeyChord::new(base_x56.clone(), marker_ctrl, marker_shift, marker_alt),
-            bindings: direct_bindings,
-            nested_mod_tag: None,
+        let desc_opt = if desc.is_empty() {
+            None
+        } else {
+            Some(desc.clone())
+        };
+        entries.push(ParsedFgKeyEntry {
+            entry: FgKeyEntry {
+                code,
+                fg_name: fg_name.clone(),
+                desc: desc.clone(),
+                chord: FgKeyChord::new(
+                    base_chord.key.clone(),
+                    base_chord.ctrl || marker_ctrl,
+                    base_chord.shift || marker_shift,
+                    base_chord.alt || marker_alt,
+                ),
+                bindings: direct_bindings,
+                nested_mod_tag: None,
+            },
+            top_mod_span: None,
+            leaf_mod_span: None,
+            desc_text: desc_opt,
+            body_chunks: direct_body_chunks,
         });
     }
 
     for (mod_tag, mod_span) in nested_mods {
-        let mut mod_desc = desc.clone();
-        let mut mod_bindings = Vec::new();
-        for sub in direct_children(xml, mod_span.inner_start, mod_span.inner_end)? {
-            let sname = &xml[sub.name_start..sub.name_end];
-            if sname == "desc" {
-                mod_desc = span_inner_trimmed(xml, sub);
-            } else if sname == "binding" {
-                if let Some(b) = parse_binding_span(xml, sub)? {
-                    mod_bindings.push(b);
-                }
-            }
-        }
-        let (c, s, a) = match mod_tag.as_str() {
-            "mod-ctrl" => (true, false, false),
-            "mod-shift" => (false, true, false),
-            "mod-alt" => (false, false, true),
-            _ => (false, false, false),
-        };
-        entries.push(FgKeyEntry {
+        parse_fg_mod_container(
+            xml,
+            &mod_tag,
+            mod_span,
+            mod_span,
             code,
-            fg_name: fg_name.clone(),
-            desc: mod_desc,
-            chord: FgKeyChord::new(base_x56.clone(), c, s, a),
-            bindings: mod_bindings,
-            nested_mod_tag: Some(mod_tag),
-        });
+            &fg_name,
+            &desc,
+            &base_chord,
+            (false, false, false),
+            &mod_tag,
+            &mut entries,
+        )?;
     }
 
     Ok(entries)
+}
+
+fn parse_fg_key_span(xml: &str, key_span: Span) -> Result<Vec<FgKeyEntry>, GameError> {
+    Ok(parse_fg_key_span_detailed(xml, key_span)?
+        .into_iter()
+        .map(|p| p.entry)
+        .collect())
+}
+
+/// Devuelve los contenedores que pueden alojar `<key>` en FlightGear:
+/// `<PropertyList><input><keyboard>`, `<PropertyList><keyboard>` y `<PropertyList>` directo.
+fn find_fg_key_containers(xml: &str, root: Span) -> Result<Vec<Span>, GameError> {
+    let mut containers = Vec::new();
+    if !root.self_closing {
+        for child in direct_children(xml, root.inner_start, root.inner_end)? {
+            let cname = child.name(xml);
+            if cname == "input" && !child.self_closing {
+                for sub in direct_children(xml, child.inner_start, child.inner_end)? {
+                    if sub.name(xml) == "keyboard" && !sub.self_closing {
+                        containers.push(sub);
+                    }
+                }
+            } else if cname == "keyboard" && !child.self_closing {
+                containers.push(child);
+            }
+        }
+    }
+    containers.push(root);
+    Ok(containers)
+}
+
+fn render_fg_binding_block(
+    desc: Option<&str>,
+    body_chunks: &[String],
+    chord: &FgKeyChord,
+    base_indent: &str,
+    eol: &str,
+) -> String {
+    let mut mod_tags: Vec<&'static str> = Vec::new();
+    if chord.ctrl {
+        mod_tags.push("mod-ctrl");
+    }
+    if chord.alt {
+        mod_tags.push("mod-alt");
+    }
+    if chord.shift {
+        mod_tags.push("mod-shift");
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur_indent = base_indent.to_string();
+    for &tag in &mod_tags {
+        lines.push(format!("{cur_indent}<{tag}>"));
+        cur_indent.push('\t');
+    }
+
+    if let Some(d) = desc.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("{cur_indent}<desc>{}</desc>", xml_escape_text(d)));
+    }
+    for chunk in body_chunks {
+        lines.push(reindent_xml_block(chunk, &cur_indent, eol));
+    }
+
+    for &tag in mod_tags.iter().rev() {
+        cur_indent.pop();
+        lines.push(format!("{cur_indent}</{tag}>"));
+    }
+
+    lines.join(eol)
+}
+
+fn default_new_binding_chunk(action_spec: &str, eol: &str) -> String {
+    let trimmed = action_spec.trim();
+    if trimmed.starts_with('/') {
+        format!(
+            "<binding>{eol}\t<command>property-toggle</command>{eol}\t<property>{}</property>{eol}</binding>",
+            xml_escape_text(trimmed)
+        )
+    } else if trimmed.contains('(') && trimmed.contains(')') {
+        format!(
+            "<binding>{eol}\t<command>nasal</command>{eol}\t<script>{}</script>{eol}</binding>",
+            xml_escape_text(trimmed)
+        )
+    } else {
+        format!("<binding>{eol}\t<command>null</command>{eol}</binding>")
+    }
 }
 
 type ParsedFg = (
@@ -914,26 +1062,26 @@ fn parse_fg_xml(xml: &str) -> Result<ParsedFg, GameError> {
 
     if !root.self_closing {
         for child in direct_children(xml, root.inner_start, root.inner_end)? {
-            let cname = &xml[child.name_start..child.name_end];
-            let ctag = &xml[child.full_start..child.open_end];
+            let cname = child.name(xml);
             match cname {
                 "name" => {
-                    let n = span_inner_trimmed(xml, child);
+                    let n = extract_element_text(xml, child);
                     if !n.is_empty() {
                         device_names.push(n);
                     }
                 }
                 "button" => {
-                    if let Some(idx) =
-                        extract_attr(ctag, "n").and_then(|s| s.trim().parse::<u8>().ok())
+                    if let Some(idx) = child
+                        .attr(xml, "n")
+                        .and_then(|s| s.trim().parse::<u8>().ok())
                     {
                         let mut desc = String::new();
                         let bindings = if child.self_closing {
                             Vec::new()
                         } else {
                             for sub in direct_children(xml, child.inner_start, child.inner_end)? {
-                                if &xml[sub.name_start..sub.name_end] == "desc" {
-                                    desc = span_inner_trimmed(xml, sub);
+                                if sub.name(xml) == "desc" {
+                                    desc = extract_element_text(xml, sub);
                                 }
                             }
                             collect_bindings_in_range(
@@ -957,6 +1105,26 @@ fn parse_fg_xml(xml: &str) -> Result<ParsedFg, GameError> {
                 }
                 "key" => {
                     keys.extend(parse_fg_key_span(xml, child)?);
+                }
+                "keyboard" if !child.self_closing => {
+                    for kchild in direct_children(xml, child.inner_start, child.inner_end)? {
+                        if kchild.name(xml) == "key" {
+                            keys.extend(parse_fg_key_span(xml, kchild)?);
+                        }
+                    }
+                }
+                "input" if !child.self_closing => {
+                    for ichild in direct_children(xml, child.inner_start, child.inner_end)? {
+                        if ichild.name(xml) == "keyboard" && !ichild.self_closing {
+                            for kchild in
+                                direct_children(xml, ichild.inner_start, ichild.inner_end)?
+                            {
+                                if kchild.name(xml) == "key" {
+                                    keys.extend(parse_fg_key_span(xml, kchild)?);
+                                }
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -1010,16 +1178,25 @@ impl FlightGearDocument {
     }
 
     /// Parchea o inserta un `<key n="...">` para la acción especificada (`<desc>`, `key:<n>`, o `<script>`).
+    ///
+    /// Emite siempre contenedores válidos de FlightGear (`<mod-ctrl><binding>...</binding></mod-ctrl>`,
+    /// `<mod-shift>`, `<mod-alt>`) y actualiza entradas anidadas existentes preservando su `<binding>`.
     pub fn set_key_action_chord(
         &mut self,
         action_spec: &str,
         chord: &FgKeyChord,
     ) -> Result<(), GameError> {
+        let trimmed_spec = action_spec.trim();
+        if trimmed_spec.is_empty() {
+            return Err(GameError::InvalidInput(
+                "FlightGear action spec cannot be empty".into(),
+            ));
+        }
+
         let (fg_code, fg_name) = chord.to_fg_code_and_name().ok_or_else(|| {
             GameError::InvalidInput(format!("unsupported FlightGear key '{}'", chord.key))
         })?;
 
-        let matched_entry = self.resolve_key_entry(action_spec).cloned();
         let root = find_root_propertylist(&self.raw_xml)?;
         if root.self_closing {
             return Err(GameError::InvalidInput(
@@ -1027,147 +1204,179 @@ impl FlightGearDocument {
             ));
         }
 
-        if let Some(target) = matched_entry {
-            if target.nested_mod_tag.is_none() {
-                for key_span in direct_children(&self.raw_xml, root.inner_start, root.inner_end)? {
-                    if &self.raw_xml[key_span.name_start..key_span.name_end] != "key" {
-                        continue;
-                    }
-                    let entries = parse_fg_key_span(&self.raw_xml, key_span)?;
-                    if !entries
-                        .iter()
-                        .any(|e| e.nested_mod_tag.is_none() && e.matches_action_spec(action_spec))
-                    {
-                        continue;
-                    }
+        let eol = detect_line_ending(&self.raw_xml);
+        let containers = find_fg_key_containers(&self.raw_xml, root)?;
 
-                    // 1. Update n="..." on <key ...>
+        for container in &containers {
+            for key_span in
+                direct_children(&self.raw_xml, container.inner_start, container.inner_end)?
+            {
+                if key_span.name(&self.raw_xml) != "key" {
+                    continue;
+                }
+                let detailed = parse_fg_key_span_detailed(&self.raw_xml, key_span)?;
+                let Some(match_idx) = detailed
+                    .iter()
+                    .position(|p| p.entry.matches_action_spec(trimmed_spec))
+                else {
+                    continue;
+                };
+
+                let has_siblings = detailed.len() > 1;
+                let matched = &detailed[match_idx];
+                let key_indent = detect_line_indent(&self.raw_xml, key_span.full_start);
+                let child_indent = format!("{key_indent}\t");
+                let preserved_desc = matched.desc_text.clone();
+                let preserved_chunks = matched.body_chunks.clone();
+
+                if !has_siblings {
+                    // Caso común: este `<key>` solo contiene la acción buscada; se reemplaza
+                    // in-place actualizando `n`, `<name>` y los contenedores `<mod-*>`.
                     let new_open = replace_or_insert_attr(
-                        &self.raw_xml[key_span.full_start..key_span.open_end],
+                        key_span.open_tag(&self.raw_xml),
                         "n",
                         &fg_code.to_string(),
                     );
-                    let len_delta = new_open.len() as isize
-                        - (key_span.open_end - key_span.full_start) as isize;
+                    let body = render_fg_binding_block(
+                        preserved_desc.as_deref(),
+                        &preserved_chunks,
+                        chord,
+                        &child_indent,
+                        eol,
+                    );
+                    let replacement = format!(
+                        "{new_open}{eol}{child_indent}<name>{}</name>{eol}{body}{eol}{key_indent}</key>",
+                        xml_escape_text(&fg_name),
+                    );
                     self.raw_xml
-                        .replace_range(key_span.full_start..key_span.open_end, &new_open);
-
-                    let adjusted_inner_start = (key_span.inner_start as isize + len_delta) as usize;
-                    let adjusted_inner_end = (key_span.inner_end as isize + len_delta) as usize;
-
-                    let children =
-                        direct_children(&self.raw_xml, adjusted_inner_start, adjusted_inner_end)?;
-
-                    // 2. Patch children in reverse order (removing old <mod-*> markers and updating <name>)
-                    let mut saw_name = false;
-
-                    for ch in children.into_iter().rev() {
-                        let cname = &self.raw_xml[ch.name_start..ch.name_end];
-                        if cname == "name" {
-                            saw_name = true;
-                            if ch.self_closing {
-                                let repl = format!("<name>{}</name>", xml_escape_text(&fg_name));
-                                self.raw_xml
-                                    .replace_range(ch.full_start..ch.full_end, &repl);
-                            } else {
-                                self.raw_xml.replace_range(
-                                    ch.inner_start..ch.inner_end,
-                                    &xml_escape_text(&fg_name),
-                                );
-                            }
-                        } else if cname == "mod-ctrl" || cname == "mod-shift" || cname == "mod-alt"
-                        {
-                            let is_marker = ch.self_closing
-                                || direct_children(&self.raw_xml, ch.inner_start, ch.inner_end)?
-                                    .is_empty();
-                            if is_marker {
-                                // Remove old marker tag (and preceding horizontal indent + newline if whole line)
-                                let mut rm_start = ch.full_start;
-                                while rm_start > adjusted_inner_start
-                                    && matches!(self.raw_xml.as_bytes()[rm_start - 1], b' ' | b'\t')
-                                {
-                                    rm_start -= 1;
-                                }
-                                if rm_start > adjusted_inner_start
-                                    && self.raw_xml.as_bytes()[rm_start - 1] == b'\n'
-                                {
-                                    rm_start -= 1;
-                                }
-                                self.raw_xml.replace_range(rm_start..ch.full_end, "");
-                            }
-                        }
-                    }
-
-                    // Re-locate insertion point for <name> / <mod-*>
-                    let root2 = find_root_propertylist(&self.raw_xml)?;
-                    if let Some(updated_key) =
-                        direct_children(&self.raw_xml, root2.inner_start, root2.inner_end)?
-                            .into_iter()
-                            .find(|s| s.full_start == key_span.full_start)
-                    {
-                        let kids2 = direct_children(
-                            &self.raw_xml,
-                            updated_key.inner_start,
-                            updated_key.inner_end,
-                        )?;
-                        let mut mod_tags = String::new();
-                        if chord.ctrl {
-                            mod_tags.push_str("\n\t\t<mod-ctrl/>");
-                        }
-                        if chord.shift {
-                            mod_tags.push_str("\n\t\t<mod-shift/>");
-                        }
-                        if chord.alt {
-                            mod_tags.push_str("\n\t\t<mod-alt/>");
-                        }
-
-                        if !saw_name {
-                            let name_xml = format!(
-                                "\n\t\t<name>{}</name>{mod_tags}",
-                                xml_escape_text(&fg_name)
-                            );
-                            let desc_start = kids2
-                                .iter()
-                                .find(|s| &self.raw_xml[s.name_start..s.name_end] == "desc")
-                                .map(|s| s.full_start);
-                            let pos = desc_start.unwrap_or(updated_key.inner_start);
-                            self.raw_xml.insert_str(pos, &name_xml);
-                        } else if !mod_tags.is_empty() {
-                            if let Some(name_span) = kids2
-                                .iter()
-                                .find(|s| &self.raw_xml[s.name_start..s.name_end] == "name")
-                            {
-                                self.raw_xml.insert_str(name_span.full_end, &mod_tags);
-                            }
-                        }
-                    }
-
+                        .replace_range(key_span.full_start..key_span.full_end, &replacement);
                     return self.resync();
                 }
+
+                // Caso con entradas hermanas dentro del mismo `<key>`:
+                // extrae solo la rama coincidente sin dañar las demás.
+                let same_key_code = matched.entry.code == fg_code;
+                let target_has_mods = chord.ctrl || chord.alt || chord.shift;
+
+                if let Some(leaf_span) = matched.leaf_mod_span {
+                    // Comprueba si el contenedor `<mod-*>` superior solo contenía esta entrada.
+                    let top_span = matched.top_mod_span.unwrap_or(leaf_span);
+                    let shared_top = detailed
+                        .iter()
+                        .enumerate()
+                        .any(|(i, p)| i != match_idx && p.top_mod_span == Some(top_span));
+                    let remove_span = if shared_top { leaf_span } else { top_span };
+                    let rm_start = trim_leading_line_break(
+                        &self.raw_xml,
+                        key_span.inner_start,
+                        remove_span.full_start,
+                    );
+                    self.raw_xml
+                        .replace_range(rm_start..remove_span.full_end, "");
+                } else {
+                    // Rama directa bajo `<key>` con hermanos `<mod-*>`: elimina `<binding>` directos
+                    // y marcadores vacíos heredados.
+                    let key_children =
+                        direct_children(&self.raw_xml, key_span.inner_start, key_span.inner_end)?;
+                    for ch in key_children.into_iter().rev() {
+                        let cname = ch.name(&self.raw_xml);
+                        let remove =
+                            matches!(cname, "binding" | "mod-up" | "mod-down" | "repeatable")
+                                || (matches!(cname, "mod-ctrl" | "mod-shift" | "mod-alt")
+                                    && (ch.self_closing
+                                        || direct_children(
+                                            &self.raw_xml,
+                                            ch.inner_start,
+                                            ch.inner_end,
+                                        )?
+                                        .is_empty()));
+                        if remove {
+                            let rm_start = trim_leading_line_break(
+                                &self.raw_xml,
+                                key_span.inner_start,
+                                ch.full_start,
+                            );
+                            self.raw_xml.replace_range(rm_start..ch.full_end, "");
+                        }
+                    }
+                }
+
+                if same_key_code && target_has_mods {
+                    // Re-localiza el mismo `<key>` tras la eliminación y añade el bloque `<mod-*>`.
+                    let root2 = find_root_propertylist(&self.raw_xml)?;
+                    let containers2 = find_fg_key_containers(&self.raw_xml, root2)?;
+                    for c2 in &containers2 {
+                        if let Some(k2) =
+                            direct_children(&self.raw_xml, c2.inner_start, c2.inner_end)?
+                                .into_iter()
+                                .find(|s| s.full_start == key_span.full_start)
+                        {
+                            let body = render_fg_binding_block(
+                                preserved_desc.as_deref(),
+                                &preserved_chunks,
+                                chord,
+                                &child_indent,
+                                eol,
+                            );
+                            let insert_pos = trim_leading_line_break(
+                                &self.raw_xml,
+                                k2.inner_start,
+                                k2.inner_end,
+                            );
+                            self.raw_xml.insert_str(insert_pos, &format!("{eol}{body}"));
+                            return self.resync();
+                        }
+                    }
+                }
+
+                // Inserta el `<key n="{fg_code}">` en el contenedor de teclado preservando el `<binding>`.
+                let root2 = find_root_propertylist(&self.raw_xml)?;
+                let insert_container = find_fg_key_containers(&self.raw_xml, root2)?
+                    .into_iter()
+                    .next()
+                    .unwrap_or(root2);
+                let body = render_fg_binding_block(
+                    preserved_desc.as_deref(),
+                    &preserved_chunks,
+                    chord,
+                    &child_indent,
+                    eol,
+                );
+                let new_key_xml = format!(
+                    "{key_indent}<key n=\"{fg_code}\">{eol}{child_indent}<name>{}</name>{eol}{body}{eol}{key_indent}</key>{eol}",
+                    xml_escape_text(&fg_name),
+                );
+                self.raw_xml
+                    .insert_str(insert_container.inner_end, &new_key_xml);
+                return self.resync();
             }
         }
 
-        let desc_label = action_spec
-            .trim()
+        // Acción inexistente en el documento: inserta un nuevo `<key>` con contenedores `<mod-*>`.
+        let insert_container = containers.into_iter().next().unwrap_or(root);
+        let key_indent = if insert_container.full_start == root.full_start {
+            "\t".to_string()
+        } else {
+            format!(
+                "{}\t",
+                detect_line_indent(&self.raw_xml, insert_container.full_start)
+            )
+        };
+        let child_indent = format!("{key_indent}\t");
+        let desc_label = trimmed_spec
             .strip_prefix("key:")
-            .map(|_| format!("Action {action_spec}"))
-            .unwrap_or_else(|| action_spec.trim().to_string());
-        let mut mod_block = String::new();
-        if chord.ctrl {
-            mod_block.push_str("\t\t<mod-ctrl/>\n");
-        }
-        if chord.shift {
-            mod_block.push_str("\t\t<mod-shift/>\n");
-        }
-        if chord.alt {
-            mod_block.push_str("\t\t<mod-alt/>\n");
-        }
+            .or_else(|| trimmed_spec.strip_prefix("KEY:"))
+            .map(|_| format!("Action {trimmed_spec}"))
+            .unwrap_or_else(|| trimmed_spec.to_string());
+        let body_chunk = default_new_binding_chunk(trimmed_spec, eol);
+        let body =
+            render_fg_binding_block(Some(&desc_label), &[body_chunk], chord, &child_indent, eol);
         let new_key_xml = format!(
-            "\t<key n=\"{fg_code}\">\n\t\t<name>{}</name>\n{mod_block}\t\t<desc>{}</desc>\n\t\t<binding>\n\t\t\t<command>null</command>\n\t\t</binding>\n\t</key>\n",
+            "{key_indent}<key n=\"{fg_code}\">{eol}{child_indent}<name>{}</name>{eol}{body}{eol}{key_indent}</key>{eol}",
             xml_escape_text(&fg_name),
-            xml_escape_text(&desc_label),
         );
-        self.raw_xml.insert_str(root.inner_end, &new_key_xml);
+        self.raw_xml
+            .insert_str(insert_container.inner_end, &new_key_xml);
         self.resync()
     }
 
@@ -1182,11 +1391,12 @@ impl FlightGearDocument {
         let mut changed = false;
 
         for btn_span in children.into_iter().rev() {
-            if &self.raw_xml[btn_span.name_start..btn_span.name_end] != "button" {
+            if btn_span.name(&self.raw_xml) != "button" {
                 continue;
             }
-            let tag = &self.raw_xml[btn_span.full_start..btn_span.open_end];
-            let idx = extract_attr(tag, "n").and_then(|s| s.trim().parse::<u8>().ok());
+            let idx = btn_span
+                .attr(&self.raw_xml, "n")
+                .and_then(|s| s.trim().parse::<u8>().ok());
             if idx != Some(button_index) || btn_span.self_closing {
                 continue;
             }
@@ -1194,19 +1404,13 @@ impl FlightGearDocument {
             let sub_spans =
                 direct_children(&self.raw_xml, btn_span.inner_start, btn_span.inner_end)?;
             for sub in sub_spans.into_iter().rev() {
-                let sname = &self.raw_xml[sub.name_start..sub.name_end];
+                let sname = sub.name(&self.raw_xml);
                 if sname == "binding" || sname == "mod-up" || sname == "mod-down" {
-                    let mut rm_start = sub.full_start;
-                    while rm_start > btn_span.inner_start
-                        && matches!(self.raw_xml.as_bytes()[rm_start - 1], b' ' | b'\t')
-                    {
-                        rm_start -= 1;
-                    }
-                    if rm_start > btn_span.inner_start
-                        && self.raw_xml.as_bytes()[rm_start - 1] == b'\n'
-                    {
-                        rm_start -= 1;
-                    }
+                    let rm_start = trim_leading_line_break(
+                        &self.raw_xml,
+                        btn_span.inner_start,
+                        sub.full_start,
+                    );
                     self.raw_xml.replace_range(rm_start..sub.full_end, "");
                     changed = true;
                 }
@@ -1263,6 +1467,9 @@ pub fn audit_profile_against_fg(
         for mode in ModeSlot::ALL {
             let bindings = prog.bindings_for(mode);
             for (button_id, cell) in &bindings.cells {
+                if prog.is_native_button(button_id) {
+                    continue;
+                }
                 if !cell.is_assigned() {
                     continue;
                 }
@@ -1415,8 +1622,18 @@ pub fn import_fg_into_profile(
             sync_keys_from_binds,
         } => {
             for slot in ModeSlot::ALL {
+                let native_ids: HashSet<String> = prog
+                    .bindings_for(slot)
+                    .cells
+                    .keys()
+                    .filter(|id| prog.is_native_button(id))
+                    .cloned()
+                    .collect();
                 let bindings = prog.bindings_for_mut(slot);
-                for cell in bindings.cells.values_mut() {
+                for (button_id, cell) in &mut bindings.cells {
+                    if native_ids.contains(button_id) {
+                        continue;
+                    }
                     if !cell.is_assigned() || cell.is_sequence() {
                         continue;
                     }
@@ -1448,7 +1665,6 @@ pub fn import_fg_into_profile(
             target_mode,
             overwrite,
         } => {
-            let target_bindings = prog.bindings_for_mut(target_mode);
             for (btn_idx, btn_entry) in &doc.buttons {
                 let Some(button_id) = fg_button_index_to_button_id(*btn_idx, doc.device_kind)
                 else {
@@ -1467,26 +1683,36 @@ pub fn import_fg_into_profile(
                     continue;
                 };
 
-                let already_assigned = target_bindings
+                let already_configured = prog
+                    .bindings_for(target_mode)
                     .cells
                     .get(&button_id)
-                    .is_some_and(CommandCell::is_assigned);
-                if already_assigned && !overwrite {
+                    .is_some_and(CommandCell::is_configured);
+                if (already_configured || prog.is_native_button(&button_id)) && !overwrite {
                     report.cells_skipped += 1;
                     continue;
                 }
 
                 let action_label = key_entry.primary_action_label();
-                let mut new_cell = CommandCell {
-                    button_id: button_id.clone(),
-                    name: action_label.clone(),
-                    keys: key_entry.chord.to_x56_keys(),
-                    steps: Vec::new(),
-                    ed_actions: Vec::new(),
-                    game_actions: BTreeMap::new(),
-                };
+                let mut new_cell = prog
+                    .bindings_for(target_mode)
+                    .cells
+                    .get(&button_id)
+                    .cloned()
+                    .unwrap_or_else(|| CommandCell {
+                        button_id: button_id.clone(),
+                        ..CommandCell::default()
+                    });
+                new_cell.button_id = button_id.clone();
+                new_cell.name = action_label.clone();
+                new_cell.keys = key_entry.chord.to_x56_keys();
+                new_cell.steps.clear();
                 new_cell.set_actions_for_game(FG_GAME_SLUG, vec![action_label]);
-                target_bindings.cells.insert(button_id, new_cell);
+
+                prog.set_binding_mode(button_id.clone(), BindingMode::Keyboard);
+                prog.bindings_for_mut(target_mode)
+                    .cells
+                    .insert(button_id, new_cell);
                 report.cells_imported += 1;
             }
         }
@@ -1498,9 +1724,9 @@ pub fn import_fg_into_profile(
 
     let assigned_chords: BTreeSet<FgKeyChord> = ModeSlot::ALL
         .into_iter()
-        .flat_map(|m| prog.bindings_for(m).cells.values())
-        .filter(|c| c.is_assigned() && !c.is_sequence())
-        .filter_map(|c| FgKeyChord::from_x56_keys(&c.keys).ok())
+        .flat_map(|m| prog.bindings_for(m).cells.iter())
+        .filter(|(id, c)| !prog.is_native_button(id) && c.is_assigned() && !c.is_sequence())
+        .filter_map(|(_, c)| FgKeyChord::from_x56_keys(&c.keys).ok())
         .collect();
 
     for entry in &doc.keys {
@@ -1538,6 +1764,9 @@ pub fn export_profile_to_fg(
     if let Some(prog) = &profile.programming {
         for mode in ModeSlot::ALL {
             for (button_id, cell) in &prog.bindings_for(mode).cells {
+                if prog.is_native_button(button_id) {
+                    continue;
+                }
                 if !cell.is_assigned() {
                     continue;
                 }
@@ -1608,10 +1837,7 @@ pub fn install_fg_to_dir(
     if opts.create_backup {
         report.backup_path = backup_file_if_exists(&output_path)?;
     }
-    fs::write(&output_path, doc.to_xml()).map_err(|source| GameError::Io {
-        path: output_path.clone(),
-        source,
-    })?;
+    atomic_write_file(&output_path, doc.to_xml().as_bytes())?;
     report.output_path = Some(output_path.clone());
     Ok(output_path)
 }
@@ -1699,10 +1925,10 @@ impl GameAdapter for FlightGearAdapter {
     ) -> Result<GameExportReport, GameError> {
         let template = Self::resolve_fg_doc(template_path)?;
         let (doc, mut report) = export_profile_to_fg(profile, &template, opts)?;
-        fs::write(output_path, doc.to_xml()).map_err(|source| GameError::Io {
-            path: output_path.to_path_buf(),
-            source,
-        })?;
+        if opts.create_backup {
+            report.backup_path = backup_file_if_exists(output_path)?;
+        }
+        atomic_write_file(output_path, doc.to_xml().as_bytes())?;
         report.output_path = Some(output_path.to_path_buf());
         Ok(report)
     }
@@ -1861,8 +2087,13 @@ mod tests {
 
         let out_xml = exported.to_xml();
         assert!(out_xml.contains("<axis n=\"0\">"));
-        assert!(out_xml.contains("<mod-ctrl/>"));
-        assert!(out_xml.contains("<mod-shift/>"));
+        assert!(out_xml.contains("<mod-ctrl>"));
+        assert!(out_xml.contains("</mod-ctrl>"));
+        assert!(out_xml.contains("<mod-shift>"));
+        assert!(out_xml.contains("</mod-shift>"));
+        assert!(!out_xml.contains("<mod-ctrl/>"));
+        assert!(!out_xml.contains("<mod-shift/>"));
+        assert!(!out_xml.contains("<command>null</command>"));
         assert!(out_xml.contains("controls.gearToggle()"));
         assert!(out_xml.contains("controls.applyParkingBrake(1)"));
 
@@ -1945,6 +2176,420 @@ mod tests {
             .active_file
             .as_ref()
             .is_some_and(|p| p.ends_with("X56FGInstall.xml")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handles_bom_non_ascii_cdata_nasal_doctype_and_crlf_cleanup() {
+        let xml = "\u{FEFF}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n\
+<!DOCTYPE PropertyList [\r\n  <!ENTITY fg \"FlightGear\">\r\n]>\r\n\
+<!-- Configuración ñandú ✈ -->\r\n\
+<PropertyList>\r\n\
+\t<name>Saitek Pro Flight X-56 Rhino Stick</name>\r\n\
+\t<button n=\"0\">\r\n\
+\t\t<desc>Frenos ñ</desc>\r\n\
+\t\t<binding>\r\n\
+\t\t\t<command>nasal</command>\r\n\
+\t\t\t<script><![CDATA[if (a < b && c > 0) controls.applyBrakes(1);]]></script>\r\n\
+\t\t</binding>\r\n\
+\t</button>\r\n\
+\t<key n=\"103\">\r\n\
+\t\t<name>g</name>\r\n\
+\t\t<desc>Tren &amp; Compuertas ñ</desc>\r\n\
+\t\t<binding>\r\n\
+\t\t\t<command>nasal</command>\r\n\
+\t\t\t<script><![CDATA[if (x < 1) controls.gearToggle();]]></script>\r\n\
+\t\t</binding>\r\n\
+\t</key>\r\n\
+</PropertyList>\r\n";
+
+        let mut doc = FlightGearDocument::parse(xml).expect("parses BOM/CDATA/DOCTYPE/CRLF");
+        assert_eq!(
+            doc.buttons[&0].bindings[0].script.as_deref(),
+            Some("if (a < b && c > 0) controls.applyBrakes(1);")
+        );
+        let gear = doc
+            .resolve_key_entry("Tren & Compuertas ñ")
+            .expect("unescaped desc resolves");
+        assert_eq!(
+            gear.bindings[0].script.as_deref(),
+            Some("if (x < 1) controls.gearToggle();")
+        );
+
+        assert!(doc.clear_x56_button_binding(0).unwrap());
+        assert!(!doc.buttons.contains_key(&0));
+        // CRLF cleanup never leaves bare `\r` without `\n`
+        let bytes = doc.to_xml().as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            if b == b'\r' {
+                assert_eq!(bytes.get(i + 1), Some(&b'\n'), "orphan CR at byte {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn updates_existing_nested_mod_entries_cleanly_without_null_command() {
+        let mut doc = FlightGearDocument::builtin_template().unwrap();
+        // Builtin template uses valid container <mod-ctrl> / <mod-alt> / <mod-shift>
+        assert!(!doc.to_xml().contains("<mod-ctrl/>"));
+        assert!(!doc.to_xml().contains("<mod-alt/>"));
+        assert!(!doc.to_xml().contains("<mod-shift/>"));
+
+        // Update existing nested <mod-ctrl> entry to Alt + Shift + K
+        let new_chord = FgKeyChord::new("K", false, true, true);
+        doc.set_key_action_chord("Toggle landing lights", &new_chord)
+            .unwrap();
+        assert!(!doc.to_xml().contains("<command>null</command>"));
+        assert!(!doc.to_xml().contains("<mod-alt/>"));
+        assert!(!doc.to_xml().contains("<mod-shift/>"));
+        assert!(doc.to_xml().contains("<mod-alt>"));
+        assert!(doc.to_xml().contains("<mod-shift>"));
+        assert!(doc.to_xml().contains("/controls/lighting/landing-lights"));
+
+        let reparsed = FlightGearDocument::parse(doc.to_xml()).unwrap();
+        let matches: Vec<&FgKeyEntry> = reparsed
+            .keys
+            .iter()
+            .filter(|k| k.desc == "Toggle landing lights")
+            .collect();
+        assert_eq!(matches.len(), 1, "must not duplicate updated nested entry");
+        assert_eq!(matches[0].code, 107);
+        assert_eq!(matches[0].chord, new_chord);
+        assert_eq!(
+            matches[0].bindings[0].property.as_deref(),
+            Some("/controls/lighting/landing-lights")
+        );
+
+        // Update nested entry back to plain unmodified key L
+        let plain = FgKeyChord::new("L", false, false, false);
+        doc.set_key_action_chord("Toggle landing lights", &plain)
+            .unwrap();
+        let reparsed2 = FlightGearDocument::parse(doc.to_xml()).unwrap();
+        let entry2 = reparsed2
+            .resolve_key_entry("Toggle landing lights")
+            .unwrap();
+        assert_eq!(entry2.code, 108);
+        assert_eq!(entry2.chord, plain);
+        assert_eq!(entry2.bindings.len(), 1);
+    }
+
+    #[test]
+    fn parses_and_patches_nested_input_keyboard_structure() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PropertyList>
+	<input>
+		<keyboard>
+			<key n="103">
+				<name>g</name>
+				<desc>Gear Down</desc>
+				<binding>
+					<command>nasal</command>
+					<script>controls.gearDown(1)</script>
+				</binding>
+				<mod-ctrl>
+					<desc>Gear Up</desc>
+					<binding>
+						<command>nasal</command>
+						<script>controls.gearDown(-1)</script>
+					</binding>
+				</mod-ctrl>
+			</key>
+		</keyboard>
+	</input>
+</PropertyList>"#;
+        let mut doc = FlightGearDocument::parse(xml).expect("parses <input><keyboard><key>");
+        assert_eq!(doc.keys.len(), 2);
+        assert_eq!(
+            doc.resolve_key_entry("Gear Down").unwrap().chord,
+            FgKeyChord::new("G", false, false, false)
+        );
+        assert_eq!(
+            doc.resolve_key_entry("Gear Up").unwrap().chord,
+            FgKeyChord::new("G", true, false, false)
+        );
+
+        // Update sibling nested entry inside <input><keyboard> to Alt+G without touching Gear Down
+        doc.set_key_action_chord("Gear Up", &FgKeyChord::new("G", false, false, true))
+            .unwrap();
+        let reparsed = FlightGearDocument::parse(doc.to_xml()).unwrap();
+        assert_eq!(
+            reparsed.resolve_key_entry("Gear Down").unwrap().chord,
+            FgKeyChord::new("G", false, false, false)
+        );
+        assert_eq!(
+            reparsed.resolve_key_entry("Gear Up").unwrap().chord,
+            FgKeyChord::new("G", false, false, true)
+        );
+        assert!(!doc.to_xml().contains("<command>null</command>"));
+    }
+
+    #[test]
+    fn decodes_fg_keycode_conventions_ctrl_shift_pause_and_numpad() {
+        // Ctrl+A..Z (1..=26), uppercase Shift+A..Z (65..=90), Pause=275 (not 19), numpad
+        let xml = r#"<PropertyList>
+	<input>
+		<keyboard>
+			<key n="1">
+				<name>Ctrl-A</name>
+				<desc>Altitude Hold</desc>
+				<binding><command>nasal</command><script>ap.alt()</script></binding>
+			</key>
+			<key n="19">
+				<name>Ctrl-S</name>
+				<desc>Autothrottle</desc>
+				<binding><command>nasal</command><script>ap.at()</script></binding>
+			</key>
+			<key n="71">
+				<name>G</name>
+				<desc>Gear Up</desc>
+				<binding><command>nasal</command><script>controls.gearDown(-1)</script></binding>
+			</key>
+			<key n="275">
+				<name>Pause</name>
+				<desc>Sim Pause</desc>
+				<binding><command>property-toggle</command><property>/sim/freeze/master</property></binding>
+			</key>
+			<key n="309">
+				<name>5</name>
+				<desc>Center Controls</desc>
+				<binding><command>nasal</command><script>controls.centerFlightControls()</script></binding>
+			</key>
+			<key n="8">
+				<name>Backspace</name>
+				<desc>Reset View</desc>
+				<binding><command>nasal</command><script>view.resetView()</script></binding>
+			</key>
+			<key n="13">
+				<name>Enter</name>
+				<desc>Rudder Right</desc>
+				<binding><command>nasal</command><script>controls.rudder(1)</script></binding>
+			</key>
+		</keyboard>
+	</input>
+</PropertyList>"#;
+        let doc = FlightGearDocument::parse(xml).unwrap();
+
+        assert_eq!(
+            doc.resolve_key_entry("Altitude Hold").unwrap().chord,
+            FgKeyChord::new("A", true, false, false)
+        );
+        assert_eq!(
+            doc.resolve_key_entry("Autothrottle").unwrap().chord,
+            FgKeyChord::new("S", true, false, false)
+        );
+        assert_eq!(
+            doc.resolve_key_entry("Gear Up").unwrap().chord,
+            FgKeyChord::new("G", false, true, false)
+        );
+        assert_eq!(
+            doc.resolve_key_entry("Sim Pause").unwrap().chord,
+            FgKeyChord::new("Pause", false, false, false)
+        );
+        assert_eq!(
+            doc.resolve_key_entry("Center Controls").unwrap().chord,
+            FgKeyChord::new("KP5", false, false, false)
+        );
+        assert_eq!(
+            doc.resolve_key_entry("Reset View").unwrap().chord,
+            FgKeyChord::new("Backspace", false, false, false)
+        );
+        assert_eq!(
+            doc.resolve_key_entry("Rudder Right").unwrap().chord,
+            FgKeyChord::new("Enter", false, false, false)
+        );
+
+        // Encoding Pause -> 275 (not 19)
+        let pause_chord = FgKeyChord::from_x56_keys(&["Pause".into()]).unwrap();
+        assert_eq!(
+            pause_chord.to_fg_code_and_name(),
+            Some((275, "Pause".to_string()))
+        );
+
+        // Numpad roundtrips
+        for kp in [
+            "KP0",
+            "KP1",
+            "KP5",
+            "KP9",
+            "KPDot",
+            "KPEnter",
+            "KPPlus",
+            "KPMinus",
+            "KPAsterisk",
+            "KPSlash",
+        ] {
+            let chord = FgKeyChord::from_x56_keys(&[kp.into()]).unwrap();
+            let (code, name) = chord.to_fg_code_and_name().expect("numpad supported");
+            assert_eq!(fg_key_to_x56(Some(code), Some(&name)).as_deref(), Some(kp));
+        }
+    }
+
+    #[test]
+    fn detect_fg_installations_avoids_parent_duplicate_and_prioritizes_keyboard() {
+        let home = std::env::temp_dir().join(format!(
+            "x56linux_fg_detect_{}_{}",
+            std::process::id(),
+            unix_timestamp_secs()
+        ));
+        let kb_dir = home.join(".fgfs/Input/Keyboard");
+        let joy_dir = home.join(".fgfs/Input/Joysticks");
+        fs::create_dir_all(&kb_dir).unwrap();
+        fs::create_dir_all(&joy_dir).unwrap();
+        fs::write(kb_dir.join("keyboard.xml"), BUILTIN_FG_TEMPLATE_XML).unwrap();
+        fs::write(joy_dir.join("x56.xml"), BUILTIN_FG_TEMPLATE_XML).unwrap();
+
+        let insts = detect_fg_installations_from(None, Some(&home));
+        assert_eq!(insts.len(), 2, "must not duplicate parent Input/");
+        assert_eq!(insts[0].config_dir, kb_dir);
+        assert_eq!(insts[1].config_dir, joy_dir);
+
+        // Fallback to parent Input/ only when neither Keyboard nor Joysticks exists
+        let _ = fs::remove_dir_all(&kb_dir);
+        let _ = fs::remove_dir_all(&joy_dir);
+        let input_dir = home.join(".fgfs/Input");
+        fs::write(input_dir.join("custom.xml"), BUILTIN_FG_TEMPLATE_XML).unwrap();
+        let fallback_insts = detect_fg_installations_from(None, Some(&home));
+        assert_eq!(fallback_insts.len(), 1);
+        assert_eq!(fallback_insts[0].config_dir, input_dir);
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn native_buttons_guarded_and_export_to_file_respects_backup() {
+        let xml = r#"<PropertyList>
+	<name>Saitek Pro Flight X-56 Rhino Stick</name>
+	<button n="0">
+		<desc>Toggle gear</desc>
+		<binding><command>nasal</command><script>controls.gearToggle()</script></binding>
+	</button>
+	<key n="103">
+		<name>g</name>
+		<desc>Toggle gear</desc>
+		<binding><command>nasal</command><script>controls.gearToggle()</script></binding>
+	</key>
+</PropertyList>"#;
+        let doc = FlightGearDocument::parse(xml).unwrap();
+
+        let mut prof = FullProfile::new("FG Native");
+        let prog = prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        prog.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        let mut cell = CommandCell {
+            button_id: "stick_trigger".into(),
+            name: "Gear".into(),
+            keys: vec!["G".into()],
+            steps: Vec::new(),
+            ed_actions: Vec::new(),
+            game_actions: BTreeMap::new(),
+        };
+        cell.set_actions_for_game("msfs", vec!["PLANE:KEY_GEAR_TOGGLE".into()]);
+        prog.set_cell(ModeSlot::M1, cell);
+
+        // Audit skips native button
+        let audit = audit_profile_against_fg(&prof, &doc);
+        assert!(audit.interface0_conflicts.is_empty());
+        assert_eq!(audit.total_cells_checked, 0);
+        assert!(audit
+            .native_hold_buttons
+            .iter()
+            .any(|h| h.button_id == "stick_trigger"));
+
+        // Export never strips native button
+        let (exported, exp_rep) =
+            export_profile_to_fg(&prof, &doc, &GameExportOptions::default()).unwrap();
+        assert!(exp_rep.conflicts_stripped.is_empty());
+        assert!(exported.buttons.contains_key(&0));
+
+        // LinkExisting skips native button & excludes from assigned_chords
+        let link_rep = import_fg_into_profile(
+            &mut prof,
+            &doc,
+            ImportMode::LinkExisting {
+                sync_keys_from_binds: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(link_rep.cells_linked, 0);
+        assert!(link_rep
+            .unassigned_keyboard_actions
+            .iter()
+            .any(|(act, _)| act == "Toggle gear"));
+
+        // ImportToMode overwrite=false skips configured/native button
+        let skip_rep = import_fg_into_profile(
+            &mut prof,
+            &doc,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(skip_rep.cells_skipped, 1);
+        assert_eq!(skip_rep.cells_imported, 0);
+
+        // ImportToMode overwrite=true preserves other games' game_actions & switches mode to Keyboard
+        let ow_rep = import_fg_into_profile(
+            &mut prof,
+            &doc,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(ow_rep.cells_imported, 1);
+        let prog_after = prof.programming.as_ref().unwrap();
+        assert!(!prog_after.is_native_button("stick_trigger"));
+        let cell_after = prog_after.get_cell(ModeSlot::M1, "stick_trigger").unwrap();
+        assert_eq!(
+            cell_after.actions_for_game("msfs"),
+            vec!["PLANE:KEY_GEAR_TOGGLE"]
+        );
+        assert_eq!(
+            cell_after.actions_for_game(FG_GAME_SLUG),
+            vec!["Toggle gear"]
+        );
+
+        // export_to_file respects create_backup
+        let dir = std::env::temp_dir().join(format!(
+            "x56linux_fg_bak_{}_{}",
+            std::process::id(),
+            unix_timestamp_secs()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let out_file = dir.join("fg_out.xml");
+        fs::write(&out_file, xml).unwrap();
+        let adapter = FlightGearAdapter;
+
+        let rep_no_bak = adapter
+            .export_to_file(
+                &prof,
+                Some(&out_file),
+                &out_file,
+                &GameExportOptions {
+                    create_backup: false,
+                    ..GameExportOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(rep_no_bak.backup_path.is_none());
+
+        let rep_bak = adapter
+            .export_to_file(
+                &prof,
+                Some(&out_file),
+                &out_file,
+                &GameExportOptions {
+                    create_backup: true,
+                    ..GameExportOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(rep_bak.backup_path.as_ref().is_some_and(|p| p.is_file()));
 
         let _ = fs::remove_dir_all(&dir);
     }

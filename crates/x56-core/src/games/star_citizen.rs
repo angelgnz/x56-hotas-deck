@@ -8,14 +8,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use x56_hid::DeviceKind;
 
-use crate::buttons::{catalog_for_device, CommandCell, ModeSlot};
+use crate::buttons::{catalog_for_device, BindingMode, CommandCell, ModeSlot};
 use crate::profile::FullProfile;
 
+use super::common;
 use super::elite::ImportMode;
+use super::xml::{self, Span};
 use super::{
     ActionMismatch, CellActionLink, GameAdapter, GameAuditReport, GameBindingFile,
     GameCapabilities, GameDescriptor, GameError, GameExportOptions, GameExportReport, GameId,
@@ -34,6 +35,117 @@ const SC_CHANNELS: [&str; 4] = ["LIVE", "PTU", "EPTU", "TECH-PREVIEW"];
 // Autodetección Wine / Lutris / LUG-Helper
 // ---------------------------------------------------------------------------
 
+fn expand_home_prefix(val: &str, home: Option<&Path>) -> PathBuf {
+    if let Some(h) = home {
+        if val == "~" {
+            return h.to_path_buf();
+        }
+        if let Some(rest) = val.strip_prefix("~/") {
+            return h.join(rest);
+        }
+        if let Some(rest) = val
+            .strip_prefix("$HOME/")
+            .or_else(|| val.strip_prefix("${HOME}/"))
+        {
+            return h.join(rest);
+        }
+    }
+    PathBuf::from(val)
+}
+
+fn strip_lug_quotes(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        inner
+    } else if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        inner
+    } else {
+        trimmed.split('#').next().unwrap_or(trimmed).trim()
+    }
+}
+
+fn parse_lug_helper_config(content: &str, home: Option<&Path>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut prefixes = Vec::new();
+    let mut base_dirs = Vec::new();
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let trimmed = trimmed
+            .strip_prefix("export ")
+            .map(str::trim_start)
+            .unwrap_or(trimmed);
+        let Some((raw_key, raw_val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim().to_ascii_lowercase();
+        let val = strip_lug_quotes(raw_val).trim();
+        if val.is_empty() {
+            continue;
+        }
+        let path = expand_home_prefix(val, home);
+        match key.as_str() {
+            "wine_prefix" | "wineprefix" | "sc_prefix" | "prefix" => {
+                prefixes.push(path);
+            }
+            "game_path" | "sc_path" | "install_dir" | "sc_dir" | "sc_install_dir"
+            | "star_citizen_dir" => {
+                if path.join("drive_c").is_dir() {
+                    prefixes.push(path);
+                } else {
+                    base_dirs.push(path);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    (prefixes, base_dirs)
+}
+
+fn push_sc_prefix_candidates(
+    prefix: &Path,
+    tag_label: &str,
+    win_users: &[String],
+    candidate_dirs: &mut Vec<(PathBuf, String)>,
+) {
+    if !prefix.is_dir() {
+        return;
+    }
+    for channel in SC_CHANNELS {
+        let program_files_dir = prefix
+            .join("drive_c")
+            .join("Program Files")
+            .join("Roberts Space Industries")
+            .join("StarCitizen")
+            .join(channel)
+            .join("USER")
+            .join("Client")
+            .join("0");
+        candidate_dirs.push((program_files_dir, format!("{tag_label} ({channel})")));
+
+        for win_user in win_users {
+            let saved_games_dir = prefix
+                .join("drive_c")
+                .join("users")
+                .join(win_user)
+                .join("Saved Games")
+                .join("Roberts Space Industries")
+                .join("StarCitizen")
+                .join(channel)
+                .join("USER")
+                .join("Client")
+                .join("0");
+            candidate_dirs.push((saved_games_dir, format!("{tag_label} ({channel})")));
+        }
+    }
+}
+
 /// Detecta carpetas `USER/Client/0` de Star Citizen en prefijos Linux (Wine / Lutris / LUG).
 pub fn detect_sc_installations() -> Vec<GameInstallation> {
     let mut candidate_dirs: Vec<(PathBuf, String)> = Vec::new();
@@ -45,78 +157,125 @@ pub fn detect_sc_installations() -> Vec<GameInstallation> {
         }
     }
 
-    let mut prefixes = Vec::new();
+    let mut tagged_prefixes: Vec<(PathBuf, &str)> = Vec::new();
     if let Ok(env_prefix) = std::env::var("X56_SC_PREFIX") {
         let trimmed = env_prefix.trim();
         if !trimmed.is_empty() {
-            prefixes.push(PathBuf::from(trimmed));
+            tagged_prefixes.push((PathBuf::from(trimmed), "Wine / Lutris"));
         }
     }
 
-    if let Ok(home) = std::env::var("HOME") {
-        let home_path = PathBuf::from(home);
-        prefixes.push(home_path.join("Games/star-citizen"));
-        prefixes.push(home_path.join("Games/StarCitizen"));
-        prefixes.push(home_path.join("lutris/prefix/star-citizen"));
-        prefixes.push(home_path.join("StarCitizen"));
+    let home_path = std::env::var("HOME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let mut lug_config_paths = Vec::new();
+    if let Ok(xdg_cfg) = std::env::var("XDG_CONFIG_HOME") {
+        let trimmed = xdg_cfg.trim();
+        if !trimmed.is_empty() {
+            lug_config_paths.push(PathBuf::from(trimmed).join("starcitizen-lug/config"));
+        }
+    }
+    if let Some(ref h) = home_path {
+        lug_config_paths.push(h.join(".config/starcitizen-lug/config"));
     }
 
-    let linux_user = std::env::var("USER").unwrap_or_else(|_| "steamuser".to_string());
+    let mut lug_base_dirs = Vec::new();
+    for cfg_path in lug_config_paths {
+        if let Ok(content) = fs::read_to_string(&cfg_path) {
+            let (prefixes, base_dirs) = parse_lug_helper_config(&content, home_path.as_deref());
+            for p in prefixes {
+                tagged_prefixes.push((p, "LUG-Helper"));
+            }
+            lug_base_dirs.extend(base_dirs);
+        }
+    }
+
+    if let Ok(wineprefix) = std::env::var("WINEPREFIX") {
+        let trimmed = wineprefix.trim();
+        if !trimmed.is_empty() {
+            tagged_prefixes.push((PathBuf::from(trimmed), "Wine"));
+        }
+    }
+
+    if let Some(ref h) = home_path {
+        tagged_prefixes.push((h.join("Games/star-citizen"), "Wine / Lutris"));
+        tagged_prefixes.push((h.join("Games/StarCitizen"), "Wine / Lutris"));
+        tagged_prefixes.push((h.join("lutris/prefix/star-citizen"), "Wine / Lutris"));
+        tagged_prefixes.push((h.join("StarCitizen"), "Wine / Lutris"));
+    }
+
+    for base in lug_base_dirs {
+        candidate_dirs.push((base.clone(), "LUG-Helper".to_string()));
+        candidate_dirs.push((base.join("USER/Client/0"), "LUG-Helper".to_string()));
+        for channel in SC_CHANNELS {
+            candidate_dirs.push((
+                base.join(channel).join("USER/Client/0"),
+                format!("LUG-Helper ({channel})"),
+            ));
+        }
+    }
+
+    let linux_user = std::env::var("USER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "steamuser".to_string());
     let mut win_users = vec![linux_user];
     if !win_users.iter().any(|u| u == "steamuser") {
         win_users.push("steamuser".to_string());
     }
 
-    for prefix in prefixes {
-        if !prefix.is_dir() {
-            continue;
-        }
-        for channel in SC_CHANNELS {
-            let program_files_dir = prefix
-                .join("drive_c")
-                .join("Program Files")
-                .join("Roberts Space Industries")
-                .join("StarCitizen")
-                .join(channel)
-                .join("USER")
-                .join("Client")
-                .join("0");
-            candidate_dirs.push((program_files_dir, format!("Wine / Lutris ({channel})")));
-
-            for win_user in &win_users {
-                let saved_games_dir = prefix
-                    .join("drive_c")
-                    .join("users")
-                    .join(win_user)
-                    .join("Saved Games")
-                    .join("Roberts Space Industries")
-                    .join("StarCitizen")
-                    .join(channel)
-                    .join("USER")
-                    .join("Client")
-                    .join("0");
-                candidate_dirs.push((saved_games_dir, format!("Wine / Lutris ({channel})")));
-            }
-        }
+    for (prefix, tag_label) in tagged_prefixes {
+        push_sc_prefix_candidates(&prefix, tag_label, &win_users, &mut candidate_dirs);
     }
 
-    let mut seen_canonical = HashSet::new();
     let mut installations = Vec::new();
-
-    for (dir, runtime_tag) in candidate_dirs {
-        if !dir.is_dir() {
-            continue;
-        }
-        let canon = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-        if !seen_canonical.insert(canon) {
-            continue;
-        }
+    for (dir, runtime_tag) in common::dedup_canonical_dirs(candidate_dirs) {
         if let Ok(inst) = inspect_sc_user_dir(&dir, &runtime_tag) {
             installations.push(inst);
         }
     }
 
     installations
+}
+
+fn resolve_sc_dirs(dir: &Path) -> (PathBuf, Option<PathBuf>) {
+    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let parent_name = dir
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+
+    if name.eq_ignore_ascii_case("Mappings") {
+        if parent_name.eq_ignore_ascii_case("Controls") {
+            if let Some(user_dir) = dir.parent().and_then(|p| p.parent()) {
+                return (
+                    dir.to_path_buf(),
+                    Some(user_dir.join("Profiles/default/actionmaps.xml")),
+                );
+            }
+        }
+        return (dir.to_path_buf(), None);
+    }
+
+    if name.eq_ignore_ascii_case("default") && parent_name.eq_ignore_ascii_case("Profiles") {
+        if let Some(user_dir) = dir.parent().and_then(|p| p.parent()) {
+            return (
+                user_dir.join("Controls/Mappings"),
+                Some(dir.join("actionmaps.xml")),
+            );
+        }
+        return (dir.to_path_buf(), Some(dir.join("actionmaps.xml")));
+    }
+
+    (
+        dir.join("Controls/Mappings"),
+        Some(dir.join("Profiles/default/actionmaps.xml")),
+    )
 }
 
 /// Inspecciona una carpeta `USER/Client/0` (o `Controls/Mappings` / `Profiles/default`) de Star Citizen.
@@ -128,31 +287,26 @@ pub fn inspect_sc_user_dir(dir: &Path, runtime_tag: &str) -> Result<GameInstalla
     let mut files = Vec::new();
     let mut active_file: Option<PathBuf> = None;
 
-    let live_actionmaps = dir.join("Profiles/default/actionmaps.xml");
-    if live_actionmaps.is_file() {
-        let label = fs::read_to_string(&live_actionmaps)
+    let (resolved_mappings_dir, resolved_live_path) = resolve_sc_dirs(dir);
+    let live_actionmaps = resolved_live_path.filter(|p| p.is_file()).or_else(|| {
+        let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if dir_name.eq_ignore_ascii_case("Mappings") {
+            None
+        } else {
+            let direct = dir.join("actionmaps.xml");
+            direct.is_file().then_some(direct)
+        }
+    });
+
+    if let Some(live_path) = live_actionmaps {
+        let label = fs::read_to_string(&live_path)
             .ok()
             .and_then(|xml| extract_sc_profile_name(&xml))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Live actionmaps.xml".to_string());
-        active_file = Some(live_actionmaps.clone());
+        active_file = Some(live_path.clone());
         files.push(GameBindingFile {
-            path: live_actionmaps,
-            file_name: "actionmaps.xml".to_string(),
-            label,
-            version_label: Some("live".to_string()),
-            is_active: true,
-        });
-    } else if dir.join("actionmaps.xml").is_file() {
-        let direct = dir.join("actionmaps.xml");
-        let label = fs::read_to_string(&direct)
-            .ok()
-            .and_then(|xml| extract_sc_profile_name(&xml))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "actionmaps.xml".to_string());
-        active_file = Some(direct.clone());
-        files.push(GameBindingFile {
-            path: direct,
+            path: live_path,
             file_name: "actionmaps.xml".to_string(),
             label,
             version_label: Some("live".to_string()),
@@ -160,17 +314,9 @@ pub fn inspect_sc_user_dir(dir: &Path, runtime_tag: &str) -> Result<GameInstalla
         });
     }
 
-    let mappings_dir = if dir.join("Controls/Mappings").is_dir() {
-        Some(dir.join("Controls/Mappings"))
-    } else if dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("Mappings"))
-    {
-        Some(dir.to_path_buf())
-    } else {
-        None
-    };
+    let mappings_dir = resolved_mappings_dir
+        .is_dir()
+        .then_some(resolved_mappings_dir);
 
     if let Some(mdir) = mappings_dir {
         if let Ok(entries) = fs::read_dir(&mdir) {
@@ -223,15 +369,20 @@ pub fn inspect_sc_user_dir(dir: &Path, runtime_tag: &str) -> Result<GameInstalla
 }
 
 fn extract_sc_profile_name(xml: &str) -> Option<String> {
-    let header_pos = xml.find("<ActionMaps")?;
-    let tag_end = find_tag_end(xml, header_pos + 1)?;
-    let tag = &xml[header_pos..tag_end];
-    if let Some(name) = extract_attr(tag, "profileName").filter(|s| !s.trim().is_empty()) {
+    let root = xml::find_root_element(xml, "ActionMaps").ok()?;
+    if let Some(name) = root
+        .attr(xml, "profileName")
+        .filter(|s| !s.trim().is_empty())
+    {
         return Some(name);
     }
-    if let Some(ui_pos) = xml.find("<CustomisationUIHeader") {
-        if let Some(ui_end) = find_tag_end(xml, ui_pos + 1) {
-            return extract_attr(&xml[ui_pos..ui_end], "label").filter(|s| !s.trim().is_empty());
+    if !root.self_closing {
+        if let Some(ui_span) = xml::direct_children(xml, root.inner_start, root.inner_end)
+            .ok()?
+            .into_iter()
+            .find(|c| c.name(xml) == "CustomisationUIHeader")
+        {
+            return ui_span.attr(xml, "label").filter(|s| !s.trim().is_empty());
         }
     }
     None
@@ -347,6 +498,8 @@ pub fn x56_key_to_sc_key(name: &str) -> Option<&'static str> {
         "INSERT" | "INS" => "insert",
         "DELETE" | "DEL" => "delete",
         "PAUSE" | "BREAK" => "pause",
+        "META" | "SUPER" | "WIN" | "LWIN" | "LEFTWIN" | "LMETA" | "LEFTMETA" | "CMD" => "lwin",
+        "RMETA" | "RIGHTMETA" | "RWIN" | "RIGHTWIN" => "rwin",
         _ => return None,
     };
     Some(sc)
@@ -457,6 +610,8 @@ pub fn sc_key_to_x56_key(sc_key: &str) -> Option<&'static str> {
         "insert" => "Insert",
         "delete" => "Delete",
         "pause" => "Pause",
+        "lwin" | "lmeta" | "meta" => "Meta",
+        "rwin" | "rmeta" => "RMeta",
         _ => return None,
     };
     Some(x56)
@@ -486,14 +641,24 @@ fn sc_modifier_rank(sc_key: &str) -> (u8, &str) {
 
 fn strip_kb_prefix(token: &str) -> Option<&str> {
     let trimmed = token.trim();
-    if let Some(rest) = trimmed.strip_prefix("kb") {
-        if let Some(us_idx) = rest.find('_') {
-            if rest[..us_idx].chars().all(|c| c.is_ascii_digit()) && us_idx > 0 {
-                return Some(&rest[us_idx + 1..]);
-            }
-        }
+    let prefix = trimmed.get(..2)?;
+    if !prefix.eq_ignore_ascii_case("kb") {
+        return None;
+    }
+    let rest = trimmed.get(2..)?;
+    let us_idx = rest.find('_')?;
+    if us_idx > 0 && rest[..us_idx].chars().all(|c| c.is_ascii_digit()) {
+        return Some(&rest[us_idx + 1..]);
     }
     None
+}
+
+fn is_kb_rebind_input(input: &str) -> bool {
+    input
+        .trim()
+        .split('+')
+        .next()
+        .is_some_and(|first| strip_kb_prefix(first).is_some())
 }
 
 /// Acorde de teclado normalizado en formato de Star Citizen (`kb1_...`).
@@ -549,11 +714,12 @@ impl ScKeyChord {
     /// Parsea un atributo `input="..."` de Star Citizen (ej. `"kb1_lctrl+g"` o `"kb1_lctrl+kb1_g"`).
     pub fn parse_rebind_input(input: &str) -> Option<Self> {
         let trimmed = input.trim();
-        if trimmed.is_empty() || !trimmed.starts_with("kb") {
+        if trimmed.is_empty() {
             return None;
         }
-        // Asegura que el primer token lleva prefijo `kb<N>_`
-        let _first_stripped = strip_kb_prefix(trimmed.split('+').next()?)?;
+        // Asegura que el primer token lleva prefijo `kb<N>_` (insensible a mayúsculas).
+        let first = trimmed.split('+').next()?;
+        let _first_stripped = strip_kb_prefix(first)?;
 
         let mut tokens = Vec::new();
         for part in trimmed.split('+') {
@@ -615,25 +781,31 @@ impl ScKeyChord {
     }
 }
 
-/// Resuelve un `input="jsX_buttonY"` o `"jsX_hat1_up"` de Star Citizen a `button_id` de `x56-core`.
-pub fn sc_joy_input_to_button_id(
-    input: &str,
+fn parse_sc_joy_token_with_instance(
+    token: &str,
     instance_map: &BTreeMap<u8, DeviceKind>,
-) -> Option<String> {
-    let trimmed = input.trim().to_ascii_lowercase();
+) -> Option<(u8, String)> {
+    let trimmed = token.trim().to_ascii_lowercase();
     let rest = trimmed.strip_prefix("js")?;
     let us_idx = rest.find('_')?;
-    let inst: u8 = rest[..us_idx].parse().ok()?;
-    let key_part = &rest[us_idx + 1..];
+    let inst: u8 = rest.get(..us_idx)?.parse().ok()?;
+    let key_part = rest.get(us_idx + 1..)?;
 
-    let kind = instance_map.get(&inst).copied().or(match inst {
-        1 => Some(DeviceKind::Stick),
-        2 => Some(DeviceKind::Throttle),
-        _ => None,
-    })?;
+    let kind = if instance_map.is_empty() {
+        match inst {
+            1 => DeviceKind::Stick,
+            2 => DeviceKind::Throttle,
+            _ => return None,
+        }
+    } else {
+        *instance_map.get(&inst)?
+    };
 
     let target_index: u8 = if let Some(num_str) = key_part.strip_prefix("button") {
         let n: u8 = num_str.parse().ok()?;
+        if n >= 100 {
+            return None;
+        }
         n.checked_sub(1)?
     } else {
         match key_part {
@@ -648,7 +820,50 @@ pub fn sc_joy_input_to_button_id(
     catalog_for_device(kind)
         .into_iter()
         .find(|d| d.index == target_index)
-        .map(|d| d.id)
+        .map(|d| (inst, d.id))
+}
+
+/// Resuelve todos los `button_id` de `x56-core` presentes en un `input="..."` de Star Citizen
+/// (incluyendo combos con `+` como `"js1_button6+js1_button2"` o `"kb1_lalt+js1_button1"`).
+pub fn sc_joy_input_to_button_ids(
+    input: &str,
+    instance_map: &BTreeMap<u8, DeviceKind>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in input.split('+') {
+        if let Some((_, btn_id)) = parse_sc_joy_token_with_instance(part, instance_map) {
+            if !out.contains(&btn_id) {
+                out.push(btn_id);
+            }
+        }
+    }
+    out
+}
+
+/// Resuelve un `input="jsX_buttonY"` o `"jsX_hat1_up"` (o combo con `+`) de Star Citizen
+/// al `button_id` de `x56-core`.
+pub fn sc_joy_input_to_button_id(
+    input: &str,
+    instance_map: &BTreeMap<u8, DeviceKind>,
+) -> Option<String> {
+    sc_joy_input_to_button_ids(input, instance_map)
+        .into_iter()
+        .next()
+}
+
+fn extract_matching_js_instance(
+    input: &str,
+    target_button_id: &str,
+    instance_map: &BTreeMap<u8, DeviceKind>,
+) -> Option<u8> {
+    for part in input.split('+') {
+        if let Some((inst, btn_id)) = parse_sc_joy_token_with_instance(part, instance_map) {
+            if btn_id == target_button_id {
+                return Some(inst);
+            }
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -677,310 +892,6 @@ pub struct ScActionMapsDocument {
     pub actions: BTreeMap<String, ScActionEntry>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Span {
-    name_start: usize,
-    name_end: usize,
-    open_end: usize,
-    inner_start: usize,
-    inner_end: usize,
-    full_start: usize,
-    full_end: usize,
-    self_closing: bool,
-}
-
-fn find_closing_quote(s: &str, quote: char, start: usize) -> Option<usize> {
-    s[start..].find(quote).map(|off| start + off)
-}
-
-fn find_tag_end(xml: &str, start: usize) -> Option<usize> {
-    let mut i = start;
-    let bytes = xml.as_bytes();
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' || b == b'\'' {
-            if let Some(end_q) = find_closing_quote(xml, b as char, i + 1) {
-                i = end_q + 1;
-                continue;
-            }
-            return None;
-        }
-        if b == b'>' {
-            return Some(i + 1);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn extract_attr(tag_text: &str, attr_name: &str) -> Option<String> {
-    let bytes = tag_text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' || b == b'\'' {
-            if let Some(end_q) = find_closing_quote(tag_text, b as char, i + 1) {
-                i = end_q + 1;
-                continue;
-            }
-            return None;
-        }
-        if let Some(rest) = tag_text[i..].strip_prefix(attr_name) {
-            let prev_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
-            let after_ws = rest.trim_start();
-            if prev_ok && after_ws.starts_with('=') {
-                let after_eq = after_ws[1..].trim_start();
-                if let Some(quote) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'') {
-                    let val_start = tag_text.len() - after_eq.len() + 1;
-                    if let Some(val_end) = find_closing_quote(tag_text, quote, val_start) {
-                        return Some(tag_text[val_start..val_end].to_string());
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
-fn xml_escape_attr(val: &str) -> String {
-    val.replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-fn replace_or_insert_attr(open_tag: &str, attr_name: &str, value: &str) -> String {
-    let escaped = xml_escape_attr(value);
-    let bytes = open_tag.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' || b == b'\'' {
-            if let Some(end_q) = find_closing_quote(open_tag, b as char, i + 1) {
-                i = end_q + 1;
-                continue;
-            }
-            break;
-        }
-        if let Some(rest) = open_tag[i..].strip_prefix(attr_name) {
-            let prev_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
-            let after_ws = rest.trim_start();
-            if prev_ok && after_ws.starts_with('=') {
-                let after_eq = after_ws[1..].trim_start();
-                if let Some(quote) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'') {
-                    let val_start = open_tag.len() - after_eq.len() + 1;
-                    if let Some(val_end) = find_closing_quote(open_tag, quote, val_start) {
-                        return format!(
-                            "{}{}{}",
-                            &open_tag[..val_start],
-                            escaped,
-                            &open_tag[val_end..]
-                        );
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-
-    if let Some(slash_gt) = open_tag.rfind("/>") {
-        format!(
-            "{} {attr_name}=\"{escaped}\" />",
-            open_tag[..slash_gt].trim_end()
-        )
-    } else if let Some(gt) = open_tag.rfind('>') {
-        format!("{} {attr_name}=\"{escaped}\">", &open_tag[..gt])
-    } else {
-        open_tag.to_string()
-    }
-}
-
-fn skip_ws_and_specials(xml: &str, mut pos: usize) -> Result<usize, GameError> {
-    loop {
-        while pos < xml.len() && xml.as_bytes()[pos].is_ascii_whitespace() {
-            pos += 1;
-        }
-        if xml[pos..].starts_with("<?") {
-            let end = xml[pos..]
-                .find("?>")
-                .ok_or_else(|| GameError::InvalidInput("unterminated XML PI".into()))?;
-            pos += end + 2;
-        } else if xml[pos..].starts_with("<!--") {
-            let end = xml[pos..]
-                .find("-->")
-                .ok_or_else(|| GameError::InvalidInput("unterminated XML comment".into()))?;
-            pos += end + 3;
-        } else {
-            break;
-        }
-    }
-    Ok(pos)
-}
-
-fn parse_element_at(xml: &str, start: usize) -> Result<Span, GameError> {
-    if !xml[start..].starts_with('<') {
-        return Err(GameError::InvalidInput(format!(
-            "expected '<' at byte {start}"
-        )));
-    }
-    let tag_end = find_tag_end(xml, start + 1)
-        .ok_or_else(|| GameError::InvalidInput(format!("unterminated tag at byte {start}")))?;
-    let tag_slice = &xml[start..tag_end];
-    let self_closing = tag_slice.trim_end().ends_with("/>");
-
-    let name_start = start + 1;
-    let mut name_end = name_start;
-    let bytes = xml.as_bytes();
-    while name_end < tag_end
-        && !bytes[name_end].is_ascii_whitespace()
-        && bytes[name_end] != b'>'
-        && bytes[name_end] != b'/'
-    {
-        name_end += 1;
-    }
-    if name_end == name_start {
-        return Err(GameError::InvalidInput(format!(
-            "empty tag name at byte {start}"
-        )));
-    }
-    let name = &xml[name_start..name_end];
-
-    if self_closing {
-        return Ok(Span {
-            name_start,
-            name_end,
-            open_end: tag_end,
-            inner_start: tag_end,
-            inner_end: tag_end,
-            full_start: start,
-            full_end: tag_end,
-            self_closing: true,
-        });
-    }
-
-    let mut cursor = tag_end;
-    let mut depth = 1usize;
-    while cursor < xml.len() {
-        let Some(lt_rel) = xml[cursor..].find('<') else {
-            return Err(GameError::InvalidInput(format!("unclosed <{name}> tag")));
-        };
-        let pos = cursor + lt_rel;
-        if xml[pos..].starts_with("<!--") {
-            let end = xml[pos..]
-                .find("-->")
-                .ok_or_else(|| GameError::InvalidInput("unterminated XML comment".into()))?;
-            cursor = pos + end + 3;
-            continue;
-        }
-        if xml[pos..].starts_with("<?") {
-            let end = xml[pos..]
-                .find("?>")
-                .ok_or_else(|| GameError::InvalidInput("unterminated PI".into()))?;
-            cursor = pos + end + 2;
-            continue;
-        }
-        let next_end = find_tag_end(xml, pos + 1)
-            .ok_or_else(|| GameError::InvalidInput(format!("unterminated tag at byte {pos}")))?;
-        let slice = &xml[pos..next_end];
-        if slice.starts_with("</") {
-            let close_name = slice[2..slice.len() - 1].trim();
-            if close_name == name {
-                depth -= 1;
-                if depth == 0 {
-                    return Ok(Span {
-                        name_start,
-                        name_end,
-                        open_end: tag_end,
-                        inner_start: tag_end,
-                        inner_end: pos,
-                        full_start: start,
-                        full_end: next_end,
-                        self_closing: false,
-                    });
-                }
-            }
-        } else if !slice.trim_end().ends_with("/>") {
-            let mut cn_end = pos + 1;
-            while cn_end < next_end
-                && !bytes[cn_end].is_ascii_whitespace()
-                && bytes[cn_end] != b'>'
-                && bytes[cn_end] != b'/'
-            {
-                cn_end += 1;
-            }
-            if &xml[pos + 1..cn_end] == name {
-                depth += 1;
-            }
-        }
-        cursor = next_end;
-    }
-
-    Err(GameError::InvalidInput(format!("unclosed <{name}> tag")))
-}
-
-fn direct_children(
-    xml: &str,
-    range_start: usize,
-    range_end: usize,
-) -> Result<Vec<Span>, GameError> {
-    let mut children = Vec::new();
-    let mut pos = range_start;
-    while pos < range_end {
-        pos = skip_ws_and_specials(xml, pos)?;
-        if pos >= range_end {
-            break;
-        }
-        if !xml[pos..].starts_with('<') {
-            if let Some(next_lt) = xml[pos..range_end].find('<') {
-                pos += next_lt;
-                continue;
-            }
-            break;
-        }
-        if xml[pos..].starts_with("</") {
-            break;
-        }
-        let elem = parse_element_at(xml, pos)?;
-        pos = elem.full_end;
-        children.push(elem);
-    }
-    Ok(children)
-}
-
-fn find_root_actionmaps(xml: &str) -> Result<Span, GameError> {
-    let mut pos = skip_ws_and_specials(xml, 0)?;
-    while pos < xml.len() {
-        if xml[pos..].starts_with("<ActionMaps") {
-            return parse_element_at(xml, pos);
-        }
-        if let Some(next_lt) = xml[pos + 1..].find('<') {
-            pos = skip_ws_and_specials(xml, pos + 1 + next_lt)?;
-        } else {
-            break;
-        }
-    }
-    Err(GameError::InvalidInput(
-        "missing <ActionMaps> root element in Star Citizen XML".into(),
-    ))
-}
-
-fn detect_x56_kind_from_product(product: &str) -> Option<DeviceKind> {
-    let low = product.to_ascii_lowercase();
-    if low.contains("throttle") || low.contains("a2210738") || low.contains("a22106a3") {
-        Some(DeviceKind::Throttle)
-    } else if low.contains("x-56")
-        || low.contains("x56")
-        || low.contains("stick")
-        || low.contains("22210738")
-        || low.contains("222106a3")
-    {
-        Some(DeviceKind::Stick)
-    } else {
-        None
-    }
-}
-
 type ParsedSc = (
     String,
     BTreeMap<u8, DeviceKind>,
@@ -988,52 +899,47 @@ type ParsedSc = (
 );
 
 fn parse_sc_xml(xml: &str) -> Result<ParsedSc, GameError> {
-    let root = find_root_actionmaps(xml)?;
-    let root_tag = &xml[root.full_start..root.open_end];
-    let mut profile_name = extract_attr(root_tag, "profileName").unwrap_or_default();
+    let root = xml::find_root_element(xml, "ActionMaps")?;
+    let mut profile_name = root.attr(xml, "profileName").unwrap_or_default();
     let mut joystick_instances = BTreeMap::new();
     let mut actions = BTreeMap::new();
 
     if !root.self_closing {
-        for child in direct_children(xml, root.inner_start, root.inner_end)? {
-            let cname = &xml[child.name_start..child.name_end];
-            let ctag = &xml[child.full_start..child.open_end];
+        for child in xml::direct_children(xml, root.inner_start, root.inner_end)? {
+            let cname = child.name(xml);
 
             if cname == "CustomisationUIHeader" && profile_name.is_empty() {
-                if let Some(lbl) = extract_attr(ctag, "label") {
+                if let Some(lbl) = child.attr(xml, "label") {
                     profile_name = lbl;
                 }
             } else if cname == "options" {
-                let opt_type = extract_attr(ctag, "type").unwrap_or_default();
+                let opt_type = child.attr(xml, "type").unwrap_or_default();
                 if opt_type.eq_ignore_ascii_case("joystick") {
-                    if let (Some(inst_str), Some(product)) = (
-                        extract_attr(ctag, "instance"),
-                        extract_attr(ctag, "Product"),
-                    ) {
-                        if let Ok(inst) = inst_str.parse::<u8>() {
-                            if let Some(kind) = detect_x56_kind_from_product(&product) {
+                    if let (Some(inst_str), Some(product)) =
+                        (child.attr(xml, "instance"), child.attr(xml, "Product"))
+                    {
+                        if let Ok(inst) = inst_str.trim().parse::<u8>() {
+                            if let Some(kind) = common::detect_x56_device_kind(&product) {
                                 joystick_instances.insert(inst, kind);
                             }
                         }
                     }
                 }
             } else if cname == "actionmap" && !child.self_closing {
-                let map_name = extract_attr(ctag, "name").unwrap_or_default();
-                for act_span in direct_children(xml, child.inner_start, child.inner_end)? {
-                    if &xml[act_span.name_start..act_span.name_end] != "action" {
+                let map_name = child.attr(xml, "name").unwrap_or_default();
+                for act_span in xml::direct_children(xml, child.inner_start, child.inner_end)? {
+                    if act_span.name(xml) != "action" {
                         continue;
                     }
-                    let act_tag = &xml[act_span.full_start..act_span.open_end];
-                    let act_name = extract_attr(act_tag, "name").unwrap_or_default();
+                    let act_name = act_span.attr(xml, "name").unwrap_or_default();
                     let mut rebinds = Vec::new();
                     if !act_span.self_closing {
                         for rb_span in
-                            direct_children(xml, act_span.inner_start, act_span.inner_end)?
+                            xml::direct_children(xml, act_span.inner_start, act_span.inner_end)?
                         {
-                            let rtag_name = &xml[rb_span.name_start..rb_span.name_end];
+                            let rtag_name = rb_span.name(xml);
                             if rtag_name == "rebind" || rtag_name == "addbind" {
-                                let rb_tag = &xml[rb_span.full_start..rb_span.open_end];
-                                let input = extract_attr(rb_tag, "input").unwrap_or_default();
+                                let input = rb_span.attr(xml, "input").unwrap_or_default();
                                 rebinds.push(ScRebind {
                                     tag: rtag_name.to_string(),
                                     input,
@@ -1056,6 +962,28 @@ fn parse_sc_xml(xml: &str) -> Result<ParsedSc, GameError> {
     }
 
     Ok((profile_name, joystick_instances, actions))
+}
+
+fn detect_line_indent(xml: &str, byte_pos: usize) -> String {
+    let Some(prefix) = xml.get(..byte_pos) else {
+        return String::new();
+    };
+    let line_start = prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    xml.get(line_start..byte_pos)
+        .unwrap_or("")
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect()
+}
+
+fn open_tag_from_self_closing(span: Span, xml: &str) -> String {
+    let open_tag = span.open_tag(xml);
+    let head = open_tag
+        .trim_end()
+        .strip_suffix("/>")
+        .unwrap_or(open_tag)
+        .trim_end();
+    format!("{head}>")
 }
 
 impl ScActionMapsDocument {
@@ -1109,27 +1037,21 @@ impl ScActionMapsDocument {
     /// Actualiza `profileName` en `<ActionMaps>` y `label` en `<CustomisationUIHeader>`.
     pub fn set_profile_name(&mut self, name: &str) -> Result<(), GameError> {
         let clean = name.trim();
-        let root = find_root_actionmaps(&self.raw_xml)?;
-        let new_root = replace_or_insert_attr(
-            &self.raw_xml[root.full_start..root.open_end],
-            "profileName",
-            clean,
-        );
+        let root = xml::find_root_element(&self.raw_xml, "ActionMaps")?;
+        let new_root =
+            xml::replace_or_insert_attr(root.open_tag(&self.raw_xml), "profileName", clean);
         self.raw_xml
             .replace_range(root.full_start..root.open_end, &new_root);
 
-        let root_after = find_root_actionmaps(&self.raw_xml)?;
+        let root_after = xml::find_root_element(&self.raw_xml, "ActionMaps")?;
         if !root_after.self_closing {
             if let Some(ui_span) =
-                direct_children(&self.raw_xml, root_after.inner_start, root_after.inner_end)?
+                xml::direct_children(&self.raw_xml, root_after.inner_start, root_after.inner_end)?
                     .into_iter()
-                    .find(|c| &self.raw_xml[c.name_start..c.name_end] == "CustomisationUIHeader")
+                    .find(|c| c.name(&self.raw_xml) == "CustomisationUIHeader")
             {
-                let new_ui = replace_or_insert_attr(
-                    &self.raw_xml[ui_span.full_start..ui_span.open_end],
-                    "label",
-                    clean,
-                );
+                let new_ui =
+                    xml::replace_or_insert_attr(ui_span.open_tag(&self.raw_xml), "label", clean);
                 self.raw_xml
                     .replace_range(ui_span.full_start..ui_span.open_end, &new_ui);
             }
@@ -1158,98 +1080,141 @@ impl ScActionMapsDocument {
         };
 
         let rebind_input = chord.to_rebind_input();
-        let root = find_root_actionmaps(&self.raw_xml)?;
+        let escaped_input = xml::xml_escape_attr(&rebind_input);
+        let root = xml::find_root_element(&self.raw_xml, "ActionMaps")?;
+
         if root.self_closing {
-            return Err(GameError::InvalidInput(
-                "cannot insert actionmap into self-closing <ActionMaps />".into(),
-            ));
+            let root_indent = detect_line_indent(&self.raw_xml, root.full_start);
+            let map_indent = format!("{root_indent}\t");
+            let act_indent = format!("{map_indent}\t");
+            let rb_indent = format!("{act_indent}\t");
+            let open = open_tag_from_self_closing(root, &self.raw_xml);
+            let escaped_map = xml::xml_escape_attr(&target_map);
+            let escaped_act = xml::xml_escape_attr(&target_act);
+            let replacement = format!(
+                "{open}\n{map_indent}<actionmap name=\"{escaped_map}\">\n{act_indent}<action name=\"{escaped_act}\">\n{rb_indent}<rebind input=\"{escaped_input}\" />\n{act_indent}</action>\n{map_indent}</actionmap>\n{root_indent}</ActionMaps>"
+            );
+            self.raw_xml
+                .replace_range(root.full_start..root.full_end, &replacement);
+            return self.resync();
         }
 
-        let map_span_opt = direct_children(&self.raw_xml, root.inner_start, root.inner_end)?
+        let map_span_opt = xml::direct_children(&self.raw_xml, root.inner_start, root.inner_end)?
             .into_iter()
             .find(|c| {
-                &self.raw_xml[c.name_start..c.name_end] == "actionmap"
-                    && extract_attr(&self.raw_xml[c.full_start..c.open_end], "name").as_deref()
-                        == Some(target_map.as_str())
+                c.name(&self.raw_xml) == "actionmap"
+                    && c.attr(&self.raw_xml, "name").as_deref() == Some(target_map.as_str())
             });
 
         if let Some(map_span) = map_span_opt {
-            if !map_span.self_closing {
-                if let Some(act_span) =
-                    direct_children(&self.raw_xml, map_span.inner_start, map_span.inner_end)?
-                        .into_iter()
-                        .find(|a| {
-                            &self.raw_xml[a.name_start..a.name_end] == "action"
-                                && extract_attr(&self.raw_xml[a.full_start..a.open_end], "name")
-                                    .as_deref()
-                                    == Some(target_act.as_str())
-                        })
-                {
-                    if !act_span.self_closing {
-                        let rb_spans = direct_children(
-                            &self.raw_xml,
-                            act_span.inner_start,
-                            act_span.inner_end,
-                        )?;
-                        let kb_or_empty = rb_spans.iter().find(|r| {
-                            let rname = &self.raw_xml[r.name_start..r.name_end];
-                            if rname != "rebind" && rname != "addbind" {
-                                return false;
-                            }
-                            let inp =
-                                extract_attr(&self.raw_xml[r.full_start..r.open_end], "input")
-                                    .unwrap_or_default();
-                            inp.trim().is_empty() || inp.trim().starts_with("kb")
-                        });
+            if map_span.self_closing {
+                let map_indent = detect_line_indent(&self.raw_xml, map_span.full_start);
+                let act_indent = format!("{map_indent}\t");
+                let rb_indent = format!("{act_indent}\t");
+                let open = open_tag_from_self_closing(map_span, &self.raw_xml);
+                let escaped_act = xml::xml_escape_attr(&target_act);
+                let replacement = format!(
+                    "{open}\n{act_indent}<action name=\"{escaped_act}\">\n{rb_indent}<rebind input=\"{escaped_input}\" />\n{act_indent}</action>\n{map_indent}</actionmap>"
+                );
+                self.raw_xml
+                    .replace_range(map_span.full_start..map_span.full_end, &replacement);
+                return self.resync();
+            }
 
-                        if let Some(rb) = kb_or_empty {
-                            let new_rb = replace_or_insert_attr(
-                                &self.raw_xml[rb.full_start..rb.open_end],
-                                "input",
-                                &rebind_input,
-                            );
-                            self.raw_xml
-                                .replace_range(rb.full_start..rb.open_end, &new_rb);
-                            return self.resync();
+            if let Some(act_span) =
+                xml::direct_children(&self.raw_xml, map_span.inner_start, map_span.inner_end)?
+                    .into_iter()
+                    .find(|a| {
+                        a.name(&self.raw_xml) == "action"
+                            && a.attr(&self.raw_xml, "name").as_deref() == Some(target_act.as_str())
+                    })
+            {
+                if !act_span.self_closing {
+                    let rb_spans = xml::direct_children(
+                        &self.raw_xml,
+                        act_span.inner_start,
+                        act_span.inner_end,
+                    )?;
+                    let kb_or_empty = rb_spans.iter().find(|r| {
+                        let rname = r.name(&self.raw_xml);
+                        if rname != "rebind" && rname != "addbind" {
+                            return false;
                         }
+                        let inp = r.attr(&self.raw_xml, "input").unwrap_or_default();
+                        inp.trim().is_empty() || is_kb_rebind_input(&inp)
+                    });
 
-                        let has_rebind = rb_spans
-                            .iter()
-                            .any(|r| &self.raw_xml[r.name_start..r.name_end] == "rebind");
-                        let tag = if has_rebind { "addbind" } else { "rebind" };
-                        let insert = format!("\n\t\t\t<{tag} input=\"{rebind_input}\" />");
-                        self.raw_xml.insert_str(act_span.inner_start, &insert);
+                    if let Some(rb) = kb_or_empty {
+                        let new_rb = xml::replace_or_insert_attr(
+                            rb.open_tag(&self.raw_xml),
+                            "input",
+                            &rebind_input,
+                        );
+                        self.raw_xml
+                            .replace_range(rb.full_start..rb.open_end, &new_rb);
                         return self.resync();
                     }
 
-                    let escaped_act = xml_escape_attr(&target_act);
-                    let replacement = format!(
-                        "<action name=\"{escaped_act}\">\n\t\t\t<rebind input=\"{rebind_input}\" />\n\t\t</action>"
-                    );
-                    self.raw_xml
-                        .replace_range(act_span.full_start..act_span.full_end, &replacement);
+                    let has_kb_rebind = rb_spans.iter().any(|r| {
+                        r.name(&self.raw_xml) == "rebind"
+                            && r.attr(&self.raw_xml, "input")
+                                .is_some_and(|inp| is_kb_rebind_input(&inp))
+                    });
+                    let tag = if has_kb_rebind { "addbind" } else { "rebind" };
+                    let act_indent = detect_line_indent(&self.raw_xml, act_span.full_start);
+                    let rb_indent = format!("{act_indent}\t");
+                    let insert = format!("\n{rb_indent}<{tag} input=\"{escaped_input}\" />");
+                    self.raw_xml.insert_str(act_span.inner_start, &insert);
                     return self.resync();
                 }
 
-                let escaped_act = xml_escape_attr(&target_act);
-                let new_act = format!(
-                    "\t\t<action name=\"{escaped_act}\">\n\t\t\t<rebind input=\"{rebind_input}\" />\n\t\t</action>\n\t"
+                let act_indent = detect_line_indent(&self.raw_xml, act_span.full_start);
+                let rb_indent = format!("{act_indent}\t");
+                let open = open_tag_from_self_closing(act_span, &self.raw_xml);
+                let replacement = format!(
+                    "{open}\n{rb_indent}<rebind input=\"{escaped_input}\" />\n{act_indent}</action>"
                 );
-                self.raw_xml.insert_str(map_span.inner_end, &new_act);
+                self.raw_xml
+                    .replace_range(act_span.full_start..act_span.full_end, &replacement);
                 return self.resync();
             }
+
+            let map_indent = detect_line_indent(&self.raw_xml, map_span.full_start);
+            let act_indent = format!("{map_indent}\t");
+            let rb_indent = format!("{act_indent}\t");
+            let escaped_act = xml::xml_escape_attr(&target_act);
+            let needs_leading_nl = self
+                .raw_xml
+                .get(..map_span.inner_end)
+                .is_some_and(|before| !before.ends_with('\n'));
+            let leading = if needs_leading_nl { "\n" } else { "" };
+            let new_act = format!(
+                "{leading}{act_indent}<action name=\"{escaped_act}\">\n{rb_indent}<rebind input=\"{escaped_input}\" />\n{act_indent}</action>\n{map_indent}"
+            );
+            self.raw_xml.insert_str(map_span.inner_end, &new_act);
+            return self.resync();
         }
 
-        let escaped_map = xml_escape_attr(&target_map);
-        let escaped_act = xml_escape_attr(&target_act);
+        let root_indent = detect_line_indent(&self.raw_xml, root.full_start);
+        let map_indent = format!("{root_indent}\t");
+        let act_indent = format!("{map_indent}\t");
+        let rb_indent = format!("{act_indent}\t");
+        let escaped_map = xml::xml_escape_attr(&target_map);
+        let escaped_act = xml::xml_escape_attr(&target_act);
+        let needs_leading_nl = self
+            .raw_xml
+            .get(..root.inner_end)
+            .is_some_and(|before| !before.ends_with('\n'));
+        let leading = if needs_leading_nl { "\n" } else { "" };
         let new_block = format!(
-            "\t<actionmap name=\"{escaped_map}\">\n\t\t<action name=\"{escaped_act}\">\n\t\t\t<rebind input=\"{rebind_input}\" />\n\t\t</action>\n\t</actionmap>\n"
+            "{leading}{map_indent}<actionmap name=\"{escaped_map}\">\n{act_indent}<action name=\"{escaped_act}\">\n{rb_indent}<rebind input=\"{escaped_input}\" />\n{act_indent}</action>\n{map_indent}</actionmap>\n{root_indent}"
         );
         self.raw_xml.insert_str(root.inner_end, &new_block);
         self.resync()
     }
 
-    /// Limpia el enlace de un botón X56 (`jsX_buttonY` / `jsX_hat1_*`) en una acción concreta.
+    /// Limpia el enlace de un botón X56 (`jsX_buttonY` / `jsX_hat1_*`) en una acción concreta,
+    /// sustituyéndolo por el token explícito de desvinculación de CryEngine (`js{inst}_ `).
     pub fn clear_x56_button_rebind(
         &mut self,
         action_key: &str,
@@ -1259,13 +1224,15 @@ impl ScActionMapsDocument {
             GameError::InvalidInput(format!("invalid SC action key '{action_key}'"))
         })?;
 
-        let root = find_root_actionmaps(&self.raw_xml)?;
-        let Some(map_span) = direct_children(&self.raw_xml, root.inner_start, root.inner_end)?
+        let root = xml::find_root_element(&self.raw_xml, "ActionMaps")?;
+        if root.self_closing {
+            return Ok(false);
+        }
+        let Some(map_span) = xml::direct_children(&self.raw_xml, root.inner_start, root.inner_end)?
             .into_iter()
             .find(|c| {
-                &self.raw_xml[c.name_start..c.name_end] == "actionmap"
-                    && extract_attr(&self.raw_xml[c.full_start..c.open_end], "name").as_deref()
-                        == Some(target_map)
+                c.name(&self.raw_xml) == "actionmap"
+                    && c.attr(&self.raw_xml, "name").as_deref() == Some(target_map)
                     && !c.self_closing
             })
         else {
@@ -1273,31 +1240,31 @@ impl ScActionMapsDocument {
         };
 
         let Some(act_span) =
-            direct_children(&self.raw_xml, map_span.inner_start, map_span.inner_end)?
+            xml::direct_children(&self.raw_xml, map_span.inner_start, map_span.inner_end)?
                 .into_iter()
                 .find(|a| {
-                    &self.raw_xml[a.name_start..a.name_end] == "action"
-                        && extract_attr(&self.raw_xml[a.full_start..a.open_end], "name").as_deref()
-                            == Some(target_act)
+                    a.name(&self.raw_xml) == "action"
+                        && a.attr(&self.raw_xml, "name").as_deref() == Some(target_act)
                         && !a.self_closing
                 })
         else {
             return Ok(false);
         };
 
-        let rb_spans = direct_children(&self.raw_xml, act_span.inner_start, act_span.inner_end)?;
+        let rb_spans =
+            xml::direct_children(&self.raw_xml, act_span.inner_start, act_span.inner_end)?;
         for rb in rb_spans.into_iter().rev() {
-            let rname = &self.raw_xml[rb.name_start..rb.name_end];
+            let rname = rb.name(&self.raw_xml);
             if rname != "rebind" && rname != "addbind" {
                 continue;
             }
-            let inp = extract_attr(&self.raw_xml[rb.full_start..rb.open_end], "input")
-                .unwrap_or_default();
-            if sc_joy_input_to_button_id(&inp, &self.joystick_instances).as_deref()
-                == Some(target_button_id)
+            let inp = rb.attr(&self.raw_xml, "input").unwrap_or_default();
+            if let Some(inst) =
+                extract_matching_js_instance(&inp, target_button_id, &self.joystick_instances)
             {
+                let unbind_token = format!("js{inst}_ ");
                 let cleared =
-                    replace_or_insert_attr(&self.raw_xml[rb.full_start..rb.open_end], "input", "");
+                    xml::replace_or_insert_attr(rb.open_tag(&self.raw_xml), "input", &unbind_token);
                 self.raw_xml
                     .replace_range(rb.full_start..rb.open_end, &cleared);
                 self.resync()?;
@@ -1367,7 +1334,7 @@ pub fn audit_profile_against_sc(
         for mode in ModeSlot::ALL {
             let bindings = prog.bindings_for(mode);
             for (button_id, cell) in &bindings.cells {
-                if !cell.is_assigned() {
+                if prog.is_native_button(button_id) || !cell.is_assigned() {
                     continue;
                 }
                 report.total_cells_checked += 1;
@@ -1482,7 +1449,7 @@ pub fn audit_profile_against_sc(
     let mut joy_actions_by_btn: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (action_key, entry) in &doc.actions {
         for rb in &entry.rebinds {
-            if let Some(btn_id) = sc_joy_input_to_button_id(&rb.input, &doc.joystick_instances) {
+            for btn_id in sc_joy_input_to_button_ids(&rb.input, &doc.joystick_instances) {
                 let list = joy_actions_by_btn.entry(btn_id).or_default();
                 if !list.contains(action_key) {
                     list.push(action_key.clone());
@@ -1524,10 +1491,19 @@ pub fn import_sc_into_profile(
         ImportMode::LinkExisting {
             sync_keys_from_binds,
         } => {
+            let native_buttons: HashSet<String> = ModeSlot::ALL
+                .into_iter()
+                .flat_map(|s| prog.bindings_for(s).cells.keys())
+                .filter(|btn_id| prog.is_native_button(btn_id))
+                .cloned()
+                .collect();
             for slot in ModeSlot::ALL {
                 let bindings = prog.bindings_for_mut(slot);
-                for cell in bindings.cells.values_mut() {
-                    if !cell.is_assigned() || cell.is_sequence() {
+                for (button_id, cell) in &mut bindings.cells {
+                    if native_buttons.contains(button_id)
+                        || !cell.is_assigned()
+                        || cell.is_sequence()
+                    {
                         continue;
                     }
                     let current_actions = cell.actions_for_game(SC_GAME_SLUG);
@@ -1570,9 +1546,7 @@ pub fn import_sc_into_profile(
             let mut joy_to_actions: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (action_key, entry) in &doc.actions {
                 for rb in &entry.rebinds {
-                    if let Some(btn_id) =
-                        sc_joy_input_to_button_id(&rb.input, &doc.joystick_instances)
-                    {
+                    for btn_id in sc_joy_input_to_button_ids(&rb.input, &doc.joystick_instances) {
                         let list = joy_to_actions.entry(btn_id).or_default();
                         if !list.contains(action_key) {
                             list.push(action_key.clone());
@@ -1581,7 +1555,6 @@ pub fn import_sc_into_profile(
                 }
             }
 
-            let target_bindings = prog.bindings_for_mut(target_mode);
             for (button_id, actions) in joy_to_actions {
                 let mut found_chord: Option<ScKeyChord> = None;
                 for act in &actions {
@@ -1601,14 +1574,26 @@ pub fn import_sc_into_profile(
                     continue;
                 };
 
-                let already_assigned = target_bindings
+                let already_configured = prog
+                    .bindings_for(target_mode)
                     .cells
                     .get(&button_id)
-                    .is_some_and(CommandCell::is_assigned);
-                if already_assigned && !overwrite {
+                    .is_some_and(CommandCell::is_configured);
+                if already_configured && !overwrite {
                     report.cells_skipped += 1;
                     continue;
                 }
+
+                if overwrite {
+                    prog.set_binding_mode(button_id.clone(), BindingMode::Keyboard);
+                }
+
+                let (existing_ed_actions, existing_game_actions) = prog
+                    .bindings_for(target_mode)
+                    .cells
+                    .get(&button_id)
+                    .map(|c| (c.ed_actions.clone(), c.game_actions.clone()))
+                    .unwrap_or_default();
 
                 let display_name = actions
                     .first()
@@ -1620,11 +1605,13 @@ pub fn import_sc_into_profile(
                     name: display_name,
                     keys: chord.to_x56_keys(),
                     steps: Vec::new(),
-                    ed_actions: Vec::new(),
-                    game_actions: BTreeMap::new(),
+                    ed_actions: existing_ed_actions,
+                    game_actions: existing_game_actions,
                 };
                 new_cell.set_actions_for_game(SC_GAME_SLUG, actions);
-                target_bindings.cells.insert(button_id, new_cell);
+                prog.bindings_for_mut(target_mode)
+                    .cells
+                    .insert(button_id, new_cell);
                 report.cells_imported += 1;
             }
         }
@@ -1637,20 +1624,21 @@ pub fn import_sc_into_profile(
     let assigned_chords: BTreeSet<ScKeyChord> = ModeSlot::ALL
         .into_iter()
         .flat_map(|m| prog.bindings_for(m).cells.values())
-        .filter(|c| c.is_assigned() && !c.is_sequence())
+        .filter(|c| !prog.is_native_button(&c.button_id) && c.is_assigned() && !c.is_sequence())
         .filter_map(|c| ScKeyChord::from_x56_keys(&c.keys).ok())
         .collect();
 
     for (action_key, entry) in &doc.actions {
-        if let Some(chord) = entry
+        let kb_chords: Vec<ScKeyChord> = entry
             .rebinds
             .iter()
-            .find_map(|rb| ScKeyChord::parse_rebind_input(&rb.input))
-        {
-            if !assigned_chords.contains(&chord) {
+            .filter_map(|rb| ScKeyChord::parse_rebind_input(&rb.input))
+            .collect();
+        if let Some(first) = kb_chords.first() {
+            if !kb_chords.iter().any(|c| assigned_chords.contains(c)) {
                 report
                     .unassigned_keyboard_actions
-                    .push((action_key.clone(), chord.to_x56_keys()));
+                    .push((action_key.clone(), first.to_x56_keys()));
             }
         }
     }
@@ -1689,7 +1677,7 @@ pub fn export_profile_to_sc(
     if let Some(prog) = &profile.programming {
         for mode in ModeSlot::ALL {
             for (button_id, cell) in &prog.bindings_for(mode).cells {
-                if !cell.is_assigned() {
+                if prog.is_native_button(button_id) || !cell.is_assigned() {
                     continue;
                 }
                 uinput_buttons.insert(button_id.clone());
@@ -1720,8 +1708,7 @@ pub fn export_profile_to_sc(
         let mut to_clear: Vec<(String, String)> = Vec::new();
         for (action_key, entry) in &doc.actions {
             for rb in &entry.rebinds {
-                if let Some(btn_id) = sc_joy_input_to_button_id(&rb.input, &doc.joystick_instances)
-                {
+                for btn_id in sc_joy_input_to_button_ids(&rb.input, &doc.joystick_instances) {
                     if uinput_buttons.contains(&btn_id) {
                         to_clear.push((action_key.clone(), btn_id));
                     }
@@ -1739,98 +1726,34 @@ pub fn export_profile_to_sc(
     Ok((doc, report))
 }
 
-fn unix_timestamp_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn backup_file_if_exists(path: &Path) -> Result<Option<PathBuf>, GameError> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let ts = unix_timestamp_secs();
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("backup");
-    let bak_path = path.with_file_name(format!("{file_name}.bak.{ts}"));
-    fs::copy(path, &bak_path).map_err(|source| GameError::Io {
-        path: bak_path.clone(),
-        source,
-    })?;
-    Ok(Some(bak_path))
-}
-
-fn sanitize_mapping_stem(name: &str) -> String {
-    let cleaned: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if cleaned.is_empty() {
-        "X56DeckStarCitizen".to_string()
-    } else {
-        cleaned
-    }
-}
-
 pub fn install_sc_to_dir(
     doc: &ScActionMapsDocument,
     dir: &Path,
     opts: &GameExportOptions,
     report: &mut GameExportReport,
 ) -> Result<PathBuf, GameError> {
-    let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-
-    let (mappings_dir, live_actionmaps_path) = if dir_name.eq_ignore_ascii_case("Mappings") {
-        (dir.to_path_buf(), None)
-    } else {
-        (
-            dir.join("Controls/Mappings"),
-            Some(dir.join("Profiles/default/actionmaps.xml")),
-        )
-    };
+    let (mappings_dir, live_actionmaps_path) = resolve_sc_dirs(dir);
 
     fs::create_dir_all(&mappings_dir).map_err(|source| GameError::Io {
         path: mappings_dir.clone(),
         source,
     })?;
 
-    let stem = sanitize_mapping_stem(&doc.profile_name);
+    let stem = common::sanitize_file_stem(&doc.profile_name, "X56DeckStarCitizen");
     let mapping_path = mappings_dir.join(format!("layout_{stem}_exported.xml"));
     if opts.create_backup {
-        report.backup_path = backup_file_if_exists(&mapping_path)?;
+        report.backup_path = common::backup_file_if_exists(&mapping_path)?;
     }
 
-    fs::write(&mapping_path, doc.to_xml()).map_err(|source| GameError::Io {
-        path: mapping_path.clone(),
-        source,
-    })?;
+    common::atomic_write_file(&mapping_path, doc.to_xml().as_bytes())?;
     report.output_path = Some(mapping_path.clone());
 
     if opts.activate_preset {
         if let Some(live_path) = live_actionmaps_path {
-            if let Some(parent) = live_path.parent() {
-                fs::create_dir_all(parent).map_err(|source| GameError::Io {
-                    path: parent.to_path_buf(),
-                    source,
-                })?;
-            }
             if opts.create_backup {
-                report.preset_backup = backup_file_if_exists(&live_path)?;
+                report.preset_backup = common::backup_file_if_exists(&live_path)?;
             }
-            fs::write(&live_path, doc.to_xml()).map_err(|source| GameError::Io {
-                path: live_path,
-                source,
-            })?;
+            common::atomic_write_file(&live_path, doc.to_xml().as_bytes())?;
             report.preset_activated = true;
         }
     }
@@ -1919,10 +1842,10 @@ impl GameAdapter for StarCitizenAdapter {
     ) -> Result<GameExportReport, GameError> {
         let template = Self::resolve_sc_doc(template_path)?;
         let (doc, mut report) = export_profile_to_sc(profile, &template, opts)?;
-        fs::write(output_path, doc.to_xml()).map_err(|source| GameError::Io {
-            path: output_path.to_path_buf(),
-            source,
-        })?;
+        if opts.create_backup {
+            report.backup_path = common::backup_file_if_exists(output_path)?;
+        }
+        common::atomic_write_file(output_path, doc.to_xml().as_bytes())?;
         report.output_path = Some(output_path.to_path_buf());
         Ok(report)
     }
@@ -1943,7 +1866,21 @@ impl GameAdapter for StarCitizenAdapter {
                 .map(|i| i.config_dir)
                 .ok_or(GameError::ConfigDirNotFound(GameId::StarCitizen))?
         };
-        let template = Self::resolve_sc_doc(template_path)?;
+        let template = match template_path {
+            Some(path) => ScActionMapsDocument::load_from_file(path)?,
+            None => {
+                let in_target = inspect_sc_user_dir(&dir, "Target")
+                    .ok()
+                    .and_then(|inst| inst.active_file);
+                if let Some(active) = in_target {
+                    ScActionMapsDocument::load_from_file(active)?
+                } else if target_dir.is_none() {
+                    Self::resolve_sc_doc(None)?
+                } else {
+                    ScActionMapsDocument::builtin_template()?
+                }
+            }
+        };
         let (doc, mut report) = export_profile_to_sc(profile, &template, opts)?;
         let _written = install_sc_to_dir(&doc, &dir, opts, &mut report)?;
         Ok(report)
@@ -2106,6 +2043,14 @@ mod tests {
             .is_some_and(|e| e.rebinds[0].input == "js1_button2"));
     }
 
+    fn example_sc_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("X56DeckStarCitizen.xml")
+    }
+
     #[test]
     fn link_import_and_inject_creates_mapping_backup_and_live_actionmaps() {
         let mut prof = FullProfile::new("SC Link Test");
@@ -2135,11 +2080,12 @@ mod tests {
             },
         );
 
+        let fixture = example_sc_path();
         let adapter = StarCitizenAdapter;
         let import_rep = adapter
             .import(
                 &mut prof,
-                None,
+                Some(&fixture),
                 &GameImportOptions {
                     mode: ImportMode::LinkExisting {
                         sync_keys_from_binds: false,
@@ -2154,7 +2100,7 @@ mod tests {
         let unique = format!(
             "x56linux_sc_test_{}_{}",
             std::process::id(),
-            unix_timestamp_secs()
+            common::unix_timestamp_millis()
         );
         let user_dir = std::env::temp_dir().join(unique);
         let live_dir = user_dir.join("Profiles/default");
@@ -2175,7 +2121,7 @@ mod tests {
             ..GameExportOptions::default()
         };
         let exp_rep = adapter
-            .inject(&prof, None, Some(&user_dir), &opts)
+            .inject(&prof, Some(&fixture), Some(&user_dir), &opts)
             .expect("inject succeeds");
         assert!(exp_rep.output_path.as_ref().is_some_and(|p| p.is_file()));
         assert!(exp_rep.backup_path.as_ref().is_some_and(|p| p.is_file()));
@@ -2190,5 +2136,504 @@ mod tests {
             .is_some_and(|p| p.ends_with("actionmaps.xml")));
 
         let _ = fs::remove_dir_all(&user_dir);
+    }
+
+    struct ScEnvGuard {
+        key: &'static str,
+        prev: Option<String>,
+    }
+
+    impl ScEnvGuard {
+        fn set(key: &'static str, val: &str) -> Self {
+            let prev = std::env::var(key).ok();
+            std::env::set_var(key, val);
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for ScEnvGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    #[test]
+    fn xml_bom_non_ascii_entities_prefix_and_device_kind_detection() {
+        let xml = "\u{FEFF}<?xml version=\"1.0\"?>\n\
+                   <!-- ñandú ✈ -->\n\
+                   <ActionMapsExtra profileName=\"Fake\"/>\n\
+                   <ActionMaps profileName='Pilot &amp; Co&apos;s'>\n\
+                       <options type=\"joystick\" instance=\"1\" Product=\"Logitech X56 {C22B046D-0000-0000-0000-504944564944}\" />\n\
+                       <options type=\"joystick\" instance=\"2\" Product=\"Logitech X56 {C22A046D-0000-0000-0000-504944564944}\" />\n\
+                       <options type=\"joystick\" instance=\"3\" Product=\"VKBsim Gladiator EVO Stick\" />\n\
+                       <options type=\"joystick\" instance=\"4\" Product=\"Thrustmaster TWCS Throttle\" />\n\
+                       <actionmap name=\"spaceship_weapons\">\n\
+                           <action name=\"v_attack_group1\">\n\
+                               <rebind input=\"js1_button1\" />\n\
+                           </action>\n\
+                           <action name=\"v_vkb_fire\">\n\
+                               <rebind input=\"js3_button1\" />\n\
+                           </action>\n\
+                       </actionmap>\n\
+                   </ActionMaps>\n";
+
+        let mut doc = ScActionMapsDocument::parse(xml).unwrap();
+        assert_eq!(doc.profile_name, "Pilot & Co's");
+        assert_eq!(doc.joystick_instances.get(&1), Some(&DeviceKind::Stick));
+        assert_eq!(doc.joystick_instances.get(&2), Some(&DeviceKind::Throttle));
+        assert!(!doc.joystick_instances.contains_key(&3));
+        assert!(!doc.joystick_instances.contains_key(&4));
+        assert_eq!(
+            extract_sc_profile_name(xml).as_deref(),
+            Some("Pilot & Co's")
+        );
+        assert!(ScActionMapsDocument::parse("<ActionMapsExtra/>").is_err());
+
+        doc.set_profile_name("Ace's <Deck>").unwrap();
+        assert_eq!(doc.profile_name, "Ace's <Deck>");
+        assert!(doc
+            .to_xml()
+            .contains("profileName='Ace&apos;s &lt;Deck&gt;'"));
+    }
+
+    #[test]
+    fn joystick_fallback_combos_and_button_index_bounds() {
+        let mut map = BTreeMap::new();
+        // Cuando instance_map está vacío, 1 => Stick, 2 => Throttle.
+        assert_eq!(
+            sc_joy_input_to_button_id("js1_button1", &map).as_deref(),
+            Some("stick_trigger")
+        );
+        assert_eq!(
+            sc_joy_input_to_button_id("js2_button1", &map).as_deref(),
+            Some("thr_btn_e")
+        );
+        // Rechaza botones numéricos >= 100 para no colisionar con hat1_* (100..=103).
+        assert_eq!(sc_joy_input_to_button_id("js1_button100", &map), None);
+        assert_eq!(sc_joy_input_to_button_id("js1_button101", &map), None);
+        assert_eq!(
+            sc_joy_input_to_button_id("js1_hat1_up", &map).as_deref(),
+            Some("stick_pov_up")
+        );
+
+        // Cuando instance_map NO está vacío (VKB en js1, X56 en js2/js3), no hace fallback en js1.
+        map.insert(2, DeviceKind::Stick);
+        map.insert(3, DeviceKind::Throttle);
+        assert_eq!(sc_joy_input_to_button_id("js1_button1", &map), None);
+        assert_eq!(
+            sc_joy_input_to_button_id("js2_button1", &map).as_deref(),
+            Some("stick_trigger")
+        );
+
+        // Combos con +: múltiples botones joystick y acorde teclado+joystick.
+        let combo = sc_joy_input_to_button_ids("js2_button6+js2_button2", &map);
+        assert_eq!(
+            combo,
+            vec!["stick_pinkie".to_string(), "stick_btn_a".to_string()]
+        );
+        let kb_joy = sc_joy_input_to_button_ids("kb1_lalt+js2_button1", &map);
+        assert_eq!(kb_joy, vec!["stick_trigger".to_string()]);
+        // Un acorde mixto teclado+joystick no debe parsearse como acorde puro de teclado.
+        assert_eq!(ScKeyChord::parse_rebind_input("kb1_lalt+js2_button1"), None);
+    }
+
+    #[test]
+    fn cryengine_unbind_rebind_self_closing_actionmap_case_kb_and_meta_keys() {
+        // Mapeo Meta/LWin/RMeta/RWin y prefijo KB insensible a mayúsculas.
+        assert_eq!(x56_key_to_sc_key("Meta"), Some("lwin"));
+        assert_eq!(x56_key_to_sc_key("LWin"), Some("lwin"));
+        assert_eq!(x56_key_to_sc_key("RMeta"), Some("rwin"));
+        assert_eq!(x56_key_to_sc_key("RWin"), Some("rwin"));
+        assert_eq!(sc_key_to_x56_key("lwin"), Some("Meta"));
+        assert_eq!(sc_key_to_x56_key("rwin"), Some("RMeta"));
+        assert!(is_valid_key_name("Meta"));
+        assert!(is_valid_key_name("RMeta"));
+
+        let meta_chord = ScKeyChord::parse_rebind_input("KB1_LWIN+kb1_G").expect("KB1_ + LWIN");
+        assert_eq!(meta_chord.modifiers, vec!["lwin"]);
+        assert_eq!(meta_chord.key, "g");
+        assert_eq!(meta_chord.to_x56_keys(), vec!["Meta", "G"]);
+
+        let xml = r#"<ActionMaps profileName="PatchTest">
+	<options type="joystick" instance="1" Product="Logitech X56 {C22B046D-0000-0000-0000-504944564944}" />
+	<options type="joystick" instance="2" Product="Logitech X56 {C22A046D-0000-0000-0000-504944564944}" />
+	<actionmap name="spaceship_weapons">
+		<action name="v_attack_group1">
+			<rebind input="js1_button1" />
+		</action>
+		<action name="v_combo_clear">
+			<rebind input="kb1_lalt+js2_button1" />
+		</action>
+		<action name="v_upper_kb">
+			<rebind input="KB1_X" />
+		</action>
+	</actionmap>
+	<actionmap name="spaceship_radar" />
+</ActionMaps>
+"#;
+        let mut doc = ScActionMapsDocument::parse(xml).unwrap();
+
+        // Al añadir teclado a acción que solo tiene joystick debe usar <rebind>, no <addbind>.
+        doc.set_action_keyboard_rebind(
+            "spaceship_weapons:v_attack_group1",
+            &ScKeyChord::normalized("f", vec![]),
+        )
+        .unwrap();
+        let attack = doc
+            .actions
+            .get("spaceship_weapons:v_attack_group1")
+            .unwrap();
+        assert!(attack
+            .rebinds
+            .iter()
+            .any(|rb| rb.tag == "rebind" && rb.input == "kb1_f"));
+        assert!(!attack.rebinds.iter().any(|rb| rb.tag == "addbind"));
+
+        // Actualiza KB1_X existente (case-insensitive) en lugar de insertar otro tag.
+        doc.set_action_keyboard_rebind(
+            "spaceship_weapons:v_upper_kb",
+            &ScKeyChord::normalized("y", vec![]),
+        )
+        .unwrap();
+        let upper = doc.actions.get("spaceship_weapons:v_upper_kb").unwrap();
+        assert_eq!(upper.rebinds.len(), 1);
+        assert_eq!(upper.rebinds[0].input, "kb1_y");
+
+        // <actionmap ... /> autocerrado se expande en su sitio sin duplicarse.
+        doc.set_action_keyboard_rebind(
+            "spaceship_radar:v_invoke_ping",
+            &ScKeyChord::normalized("tab", vec![]),
+        )
+        .unwrap();
+        assert_eq!(doc.to_xml().matches("name=\"spaceship_radar\"").count(), 1);
+        assert!(doc
+            .actions
+            .get("spaceship_radar:v_invoke_ping")
+            .is_some_and(|e| e.rebinds[0].input == "kb1_tab"));
+
+        // clear_x56_button_rebind usa token explícito CryEngine js{inst}_ .
+        assert!(doc
+            .clear_x56_button_rebind("spaceship_weapons:v_attack_group1", "stick_trigger")
+            .unwrap());
+        assert!(doc
+            .actions
+            .get("spaceship_weapons:v_attack_group1")
+            .unwrap()
+            .rebinds
+            .iter()
+            .any(|rb| rb.input == "js1_ "));
+
+        assert!(doc
+            .clear_x56_button_rebind("spaceship_weapons:v_combo_clear", "thr_btn_e")
+            .unwrap());
+        assert!(doc
+            .actions
+            .get("spaceship_weapons:v_combo_clear")
+            .unwrap()
+            .rebinds
+            .iter()
+            .any(|rb| rb.input == "js2_ "));
+    }
+
+    #[test]
+    fn native_button_guards_in_audit_import_and_export() {
+        let xml = r#"<ActionMaps profileName="NativeGuards">
+	<options type="joystick" instance="1" Product="Saitek Pro Flight X-56 Rhino Stick {22210738-0000-0000-0000-504944564944}" />
+	<actionmap name="spaceship_weapons">
+		<action name="v_attack_group1">
+			<rebind input="js1_button1" />
+			<addbind input="kb1_f" />
+		</action>
+		<action name="v_multi_kb">
+			<rebind input="kb1_k" />
+			<addbind input="kb1_l" />
+		</action>
+	</actionmap>
+</ActionMaps>
+"#;
+        let doc = ScActionMapsDocument::parse(xml).unwrap();
+
+        let mut prof = FullProfile::new("SC Native Guard");
+        let prog = prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        prog.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        let mut trigger_cell = CommandCell {
+            button_id: "stick_trigger".into(),
+            name: "Trigger".into(),
+            keys: vec!["Space".into()], // aunque tenga teclas residuales, al ser nativo se ignora
+            ..CommandCell::default()
+        };
+        trigger_cell.set_actions_for_game("elite_dangerous", vec!["PrimaryFire".into()]);
+        prog.set_cell(ModeSlot::M1, trigger_cell);
+
+        // kb1_l está cubierto por thr_sw_3 -> v_multi_kb no debe aparecer en unassigned_keyboard_actions.
+        prog.set_cell(
+            ModeSlot::M1,
+            CommandCell {
+                button_id: "thr_sw_3".into(),
+                name: "L".into(),
+                keys: vec!["L".into()],
+                ..CommandCell::default()
+            },
+        );
+
+        let audit = audit_profile_against_sc(&prof, &doc);
+        assert!(audit.interface0_conflicts.is_empty());
+        assert!(audit.missing_keys.is_empty());
+        assert!(audit
+            .native_hold_buttons
+            .iter()
+            .any(|h| h.button_id == "stick_trigger"));
+
+        let (exported, exp_rep) =
+            export_profile_to_sc(&prof, &doc, &GameExportOptions::default()).unwrap();
+        assert!(exp_rep.conflicts_stripped.is_empty());
+        assert_eq!(
+            exported
+                .actions
+                .get("spaceship_weapons:v_attack_group1")
+                .unwrap()
+                .rebinds[0]
+                .input,
+            "js1_button1"
+        );
+
+        // LinkExisting ignora botón nativo; unassigned_keyboard_actions comprueba todos los rebinds kb
+        // e ignora teclas residuales de botones nativos (Space -> kb1_space no cuenta).
+        let link_rep = import_sc_into_profile(
+            &mut prof,
+            &doc,
+            ImportMode::LinkExisting {
+                sync_keys_from_binds: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(link_rep.cells_linked, 1); // solo thr_sw_3
+        assert!(!link_rep
+            .unassigned_keyboard_actions
+            .iter()
+            .any(|(act, _)| act == "spaceship_weapons:v_multi_kb"));
+
+        // ImportToMode { overwrite: false } respeta is_configured() en celda nativa sin teclas;
+        // overwrite: true resetea modo a Keyboard y preserva game_actions de otros juegos.
+        let mut nat_only_prof = FullProfile::new("SC Import Overwrite");
+        let nprog = nat_only_prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        nprog.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        let mut nat_cell = CommandCell {
+            button_id: "stick_trigger".into(),
+            ..CommandCell::default()
+        };
+        nat_cell.set_actions_for_game("elite_dangerous", vec!["PrimaryFire".into()]);
+        nprog.set_cell(ModeSlot::M1, nat_cell);
+
+        let no_ov = import_sc_into_profile(
+            &mut nat_only_prof,
+            &doc,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(no_ov.cells_skipped, 1);
+        assert_eq!(no_ov.cells_imported, 0);
+
+        let ov = import_sc_into_profile(
+            &mut nat_only_prof,
+            &doc,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(ov.cells_imported, 1);
+        let nprog = nat_only_prof.programming.as_ref().unwrap();
+        assert_eq!(
+            nprog.binding_mode_for("stick_trigger"),
+            BindingMode::Keyboard
+        );
+        let updated = nprog.get_cell(ModeSlot::M1, "stick_trigger").unwrap();
+        assert_eq!(
+            updated.actions_for_game("elite_dangerous"),
+            vec!["PrimaryFire".to_string()]
+        );
+    }
+
+    #[test]
+    fn install_dir_subfolders_backup_target_first_inject_lug_and_unique_template() {
+        // 1. La plantilla integrada no debe tener duplicados de teclado/joystick.
+        let builtin = ScActionMapsDocument::builtin_template().unwrap();
+        let mut seen_inputs: BTreeMap<String, String> = BTreeMap::new();
+        for (action_key, entry) in &builtin.actions {
+            for rb in &entry.rebinds {
+                let norm = rb.input.trim().to_ascii_lowercase();
+                if let Some(prev) = seen_inputs.insert(norm.clone(), action_key.clone()) {
+                    panic!(
+                        "duplicate input '{norm}' in builtin SC template: {prev} vs {action_key}"
+                    );
+                }
+            }
+        }
+
+        // 2. install_sc_to_dir pasado con Profiles/default o Controls/Mappings no duplica rutas.
+        let base = std::env::temp_dir().join(format!(
+            "x56linux_sc_dirs_{}_{}",
+            std::process::id(),
+            common::unix_timestamp_millis()
+        ));
+        let user_dir = base.join("USER/Client/0");
+        let profiles_default = user_dir.join("Profiles/default");
+        let controls_mappings = user_dir.join("Controls/Mappings");
+        fs::create_dir_all(&profiles_default).unwrap();
+        fs::create_dir_all(&controls_mappings).unwrap();
+
+        let opts = GameExportOptions {
+            preset_name: Some("SubdirCheck".into()),
+            activate_preset: true,
+            create_backup: true,
+            ..GameExportOptions::default()
+        };
+        let mut subdir_doc = builtin.clone();
+        subdir_doc.set_profile_name("SubdirCheck").unwrap();
+        let mut rep1 = GameExportReport::default();
+        let out1 = install_sc_to_dir(&subdir_doc, &profiles_default, &opts, &mut rep1).unwrap();
+        assert_eq!(
+            out1,
+            controls_mappings.join("layout_SubdirCheck_exported.xml")
+        );
+        assert!(profiles_default.join("actionmaps.xml").is_file());
+        assert!(!profiles_default.join("Profiles").exists());
+        assert!(!profiles_default.join("Controls").exists());
+
+        let mut rep2 = GameExportReport::default();
+        let out2 = install_sc_to_dir(&subdir_doc, &controls_mappings, &opts, &mut rep2).unwrap();
+        assert_eq!(out2, out1);
+        assert!(rep2.backup_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(rep2.preset_backup.as_ref().is_some_and(|p| p.is_file()));
+
+        // 3. export_to_file respeta create_backup, e inject inspecciona target_dir primero.
+        let adapter = StarCitizenAdapter;
+        let fixture = example_sc_path();
+        let prof = FullProfile::new("SC IO Test");
+        let export_file = base.join("exported_sc.xml");
+        fs::write(&export_file, "<ActionMaps profileName=\"Old\" />").unwrap();
+
+        let no_bak = adapter
+            .export_to_file(
+                &prof,
+                Some(&fixture),
+                &export_file,
+                &GameExportOptions {
+                    create_backup: false,
+                    ..GameExportOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(no_bak.backup_path, None);
+
+        let with_bak = adapter
+            .export_to_file(
+                &prof,
+                Some(&fixture),
+                &export_file,
+                &GameExportOptions {
+                    create_backup: true,
+                    ..GameExportOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(with_bak.backup_path.as_ref().is_some_and(|p| p.is_file()));
+
+        let inject_dir = base.join("inject_user");
+        let inj_live = inject_dir.join("Profiles/default");
+        fs::create_dir_all(&inj_live).unwrap();
+        let custom_live = r#"<ActionMaps profileName="TargetLive">
+	<actionmap name="custom_map">
+		<action name="custom_action">
+			<rebind input="kb1_f12" />
+		</action>
+	</actionmap>
+</ActionMaps>
+"#;
+        fs::write(inj_live.join("actionmaps.xml"), custom_live).unwrap();
+        let inj_rep = adapter
+            .inject(
+                &prof,
+                None,
+                Some(&inject_dir),
+                &GameExportOptions {
+                    preset_name: Some("InjectedTarget".into()),
+                    create_backup: false,
+                    ..GameExportOptions::default()
+                },
+            )
+            .unwrap();
+        let injected = ScActionMapsDocument::load_from_file(inj_rep.output_path.unwrap()).unwrap();
+        assert!(injected.actions.contains_key("custom_map:custom_action"));
+
+        // 4. LUG config y WINEPREFIX en detección.
+        let lug_cfg = r#"
+# comentario
+wine_prefix="~/sc-lug-prefix"
+game_path="$HOME/sc-lug-game"
+"#;
+        let fake_home = base.join("fake_home");
+        let (prefixes, bases) = parse_lug_helper_config(lug_cfg, Some(&fake_home));
+        assert_eq!(prefixes, vec![fake_home.join("sc-lug-prefix")]);
+        assert_eq!(bases, vec![fake_home.join("sc-lug-game")]);
+
+        let wine_pfx = base.join("wine_pfx");
+        let wine_user = wine_pfx
+            .join("drive_c/Program Files/Roberts Space Industries/StarCitizen/LIVE/USER/Client/0");
+        fs::create_dir_all(wine_user.join("Profiles/default")).unwrap();
+        fs::write(
+            wine_user.join("Profiles/default/actionmaps.xml"),
+            custom_live,
+        )
+        .unwrap();
+
+        let lug_cfg_dir = fake_home.join(".config/starcitizen-lug");
+        fs::create_dir_all(&lug_cfg_dir).unwrap();
+        let lug_pfx = base.join("lug_pfx");
+        let lug_user = lug_pfx
+            .join("drive_c/Program Files/Roberts Space Industries/StarCitizen/PTU/USER/Client/0");
+        fs::create_dir_all(lug_user.join("Profiles/default")).unwrap();
+        fs::write(
+            lug_user.join("Profiles/default/actionmaps.xml"),
+            custom_live,
+        )
+        .unwrap();
+        fs::write(
+            lug_cfg_dir.join("config"),
+            format!("wine_prefix=\"{}\"\n", lug_pfx.display()),
+        )
+        .unwrap();
+
+        static SC_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        {
+            let _lock = SC_ENV_LOCK.lock().unwrap();
+            let _g_home = ScEnvGuard::set("HOME", &fake_home.to_string_lossy());
+            let _g_xdg = ScEnvGuard::set(
+                "XDG_CONFIG_HOME",
+                &fake_home.join(".config").to_string_lossy(),
+            );
+            let _g_wine = ScEnvGuard::set("WINEPREFIX", &wine_pfx.to_string_lossy());
+            let detected = detect_sc_installations();
+            assert!(detected.iter().any(|i| {
+                fs::canonicalize(&i.config_dir).ok() == fs::canonicalize(&wine_user).ok()
+            }));
+            assert!(detected.iter().any(|i| {
+                fs::canonicalize(&i.config_dir).ok() == fs::canonicalize(&lug_user).ok()
+            }));
+        }
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

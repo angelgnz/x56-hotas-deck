@@ -119,7 +119,7 @@
 			<rebind input="js1_button2" />
 		</action>
 		<action name="v_weapon_cycle_ammo_fwd">
-			<rebind input="kb1_g" />
+			<rebind input="kb1_lalt+g" />
 		</action>
 		<action name="v_weapon_gimbal_mode_cycle">
 			<rebind input="kb1_g" />
@@ -175,7 +175,7 @@
 	</actionmap>
 	<actionmap name="spaceship_radar">
 		<action name="v_radar_cycle_mode_fwd">
-			<rebind input="kb1_tab" />
+			<rebind input="kb1_comma" />
 		</action>
 		<action name="v_invoke_ping">
 			<rebind input="kb1_tab" />

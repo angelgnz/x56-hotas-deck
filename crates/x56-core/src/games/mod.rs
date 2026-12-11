@@ -12,6 +12,7 @@ pub mod il2;
 pub mod msfs;
 pub mod star_citizen;
 pub mod war_thunder;
+pub mod xml;
 pub mod xplane;
 
 use std::fmt;
@@ -286,6 +287,8 @@ pub struct GameAuditReport {
     pub mismatched_actions: Vec<ActionMismatch>,
     pub native_hold_buttons: Vec<NativeHoldInfo>,
     pub linked_cells: Vec<CellActionLink>,
+    #[serde(default)]
+    pub native_binding_errors: Vec<String>,
 }
 
 impl GameAuditReport {
@@ -294,6 +297,7 @@ impl GameAuditReport {
         self.interface0_conflicts.is_empty()
             && self.missing_keys.is_empty()
             && self.mismatched_actions.is_empty()
+            && self.native_binding_errors.is_empty()
     }
 }
 
@@ -352,6 +356,10 @@ pub struct GameExportReport {
     pub actions_updated: Vec<String>,
     pub conflicts_stripped: Vec<(String, String)>,
     pub unlinked_cells: Vec<(ModeSlot, String)>,
+    #[serde(default)]
+    pub native_buttons: Vec<String>,
+    #[serde(default)]
+    pub native_actions_updated: Vec<String>,
 }
 
 /// Contrato común que implementa cada adaptador de simulador.
@@ -383,6 +391,39 @@ pub trait GameAdapter: Send + Sync {
         target_dir: Option<&Path>,
         opts: &GameExportOptions,
     ) -> Result<GameExportReport, GameError>;
+
+    /// Nombre de archivo sugerido al exportar un preset: nombre saneado con
+    /// [`common::sanitize_file_stem`] + extensión principal del simulador
+    /// (`descriptor().capabilities.file_extensions[0]`).
+    fn default_export_file_name(&self, preset_name: &str) -> String {
+        let desc = self.descriptor();
+        let fallback = format!("X56Deck_{}", desc.slug);
+        let stem = common::sanitize_file_stem(preset_name, &fallback);
+        match desc.capabilities.file_extensions.first() {
+            Some(ext) => {
+                let ext = ext.trim_start_matches('.');
+                if ext.is_empty() {
+                    stem
+                } else {
+                    format!("{stem}.{ext}")
+                }
+            }
+            None => stem,
+        }
+    }
+
+    /// Auditoría con sub-objetivo opcional (aeronave DCS, perfil X-Plane, etc.).
+    ///
+    /// La implementación por defecto ignora `sub_target` y delega en [`GameAdapter::audit`].
+    fn audit_with_sub_target(
+        &self,
+        profile: &FullProfile,
+        file_path: Option<&Path>,
+        sub_target: Option<&str>,
+    ) -> Result<GameAuditReport, GameError> {
+        let _ = sub_target;
+        self.audit(profile, file_path)
+    }
 }
 
 /// Adaptador placeholder para pruebas unitarias de capacidades no implementadas.
@@ -503,18 +544,70 @@ mod tests {
         assert!(descs.iter().all(|d| d.capabilities.implemented));
     }
 
+    /// Plantilla de ejemplo (`examples/`) que se usa como archivo nativo en los tests, para
+    /// no depender de instalaciones de simuladores presentes en el host.
+    fn example_fixture_for(game: GameId) -> PathBuf {
+        let file = match game {
+            GameId::EliteDangerous => "X56DeckComplete.4.2.binds",
+            GameId::StarCitizen => "X56DeckStarCitizen.xml",
+            GameId::Msfs => "X56DeckMsfs.xml",
+            GameId::FlightGear => "X56DeckFlightGear.xml",
+            GameId::DcsWorld => "X56DeckDcs.diff.lua",
+            GameId::WarThunder => "X56DeckWarThunder.blk",
+            GameId::Il2Sturmovik => "X56DeckIl2.actions",
+            GameId::XPlane => "X56DeckXPlane.prf",
+        };
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join(file)
+    }
+
     #[test]
     fn all_eight_adapters_audit_cleanly_on_empty_profile() {
         let prof = FullProfile::new("Empty Smoke");
         for game in GameId::ALL {
             let adapter = adapter_for(game);
+            let fixture = example_fixture_for(game);
+            assert!(fixture.is_file(), "missing fixture {}", fixture.display());
             let report = adapter
-                .audit(&prof, None)
+                .audit(&prof, Some(&fixture))
                 .unwrap_or_else(|e| panic!("audit failed for {game:?}: {e}"));
             assert_eq!(report.game, game);
             assert_eq!(report.total_cells_checked, 0);
             assert!(report.is_clean());
+
+            // La implementación por defecto con sub-objetivo delega en `audit`.
+            let with_sub = adapter
+                .audit_with_sub_target(&prof, Some(&fixture), None)
+                .unwrap_or_else(|e| panic!("audit_with_sub_target failed for {game:?}: {e}"));
+            assert_eq!(with_sub.game, game);
+            assert!(with_sub.is_clean());
         }
+    }
+
+    #[test]
+    fn default_export_file_name_uses_sanitized_stem_and_primary_extension() {
+        for game in GameId::ALL {
+            let adapter = adapter_for(game);
+            let desc = adapter.descriptor();
+            let name = adapter.default_export_file_name("My Preset ñ/1");
+            assert!(name.starts_with("My_Preset___1"), "{game:?}: {name}");
+            if let Some(ext) = desc.capabilities.file_extensions.first() {
+                assert!(
+                    name.ends_with(&format!(".{}", ext.trim_start_matches('.'))),
+                    "{game:?}: {name}"
+                );
+            }
+            let fallback = adapter.default_export_file_name("   ");
+            assert!(fallback.starts_with("X56Deck_"), "{game:?}: {fallback}");
+        }
+
+        let coming = ComingSoonAdapter {
+            game: GameId::DcsWorld,
+        };
+        assert_eq!(coming.default_export_file_name("Preset"), "Preset");
     }
 
     #[test]

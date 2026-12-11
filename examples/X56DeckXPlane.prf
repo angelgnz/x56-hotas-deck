@@ -3,7 +3,7 @@ I
 G <NONE> sim/flight_controls/landing_gear_toggle
 B <NONE> sim/flight_controls/brakes_toggle_regular
 V <NONE> sim/flight_controls/brakes_toggle_max
-F <NONE> <NONE> sim/flight_controls/flaps_down
+F <NONE> sim/flight_controls/flaps_down
 R SHIFT sim/flight_controls/flaps_up
 T <NONE> sim/flight_controls/speed_brakes_toggle
 SPACE SHIFT sim/weapons/fire_guns
@@ -30,4 +30,4 @@ RIGHT <NONE> sim/flight_controls/aileron_trim_right
 _joy_BUTN_use0 sim/weapons/fire_guns
 _joy_BUTN_use1 sim/weapons/fire_missiles
 _joy_BUTN_use2 sim/none/none
-_joy_BUTN_use33 sim/flight_controls/speed_brakes_toggle
+# Joystick bindings belong in X-Plane Joystick Settings.prf (160-button stride per device: _joy_BUTN_use<device*160+btn>).

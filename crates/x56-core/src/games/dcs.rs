@@ -12,11 +12,12 @@ use std::path::{Component, Path, PathBuf};
 
 use x56_hid::DeviceKind;
 
-use crate::buttons::{catalog_for_device, CommandCell, ModeSlot};
+use crate::buttons::{catalog_for_device, BindingMode, CommandCell, ModeSlot};
 use crate::profile::FullProfile;
 
 use super::common::{
-    backup_file_if_exists, dedup_canonical_dirs, sanitize_file_stem, steam_compatdata_pfx_dirs,
+    atomic_write_file, backup_file_if_exists, dedup_canonical_dirs, sanitize_file_stem,
+    steam_compatdata_pfx_dirs,
 };
 use super::elite::ImportMode;
 use super::{
@@ -186,18 +187,29 @@ pub fn inspect_dcs_input_dir(dir: &Path, runtime_tag: &str) -> Result<GameInstal
             if mod_name.starts_with('.')
                 || mod_name.eq_ignore_ascii_case("keyboard")
                 || mod_name.eq_ignore_ascii_case("joystick")
+                || mod_name.eq_ignore_ascii_case("mouse")
+                || mod_name.eq_ignore_ascii_case("trackir")
+                || mod_name.eq_ignore_ascii_case("headtracker")
             {
                 continue;
             }
 
             let kb_dir = mod_path.join("keyboard");
             let joy_dir = mod_path.join("joystick");
-            if kb_dir.is_dir() {
+            let has_kb = kb_dir.is_dir();
+            let has_joy = joy_dir.is_dir();
+            let mut direct_diffs = Vec::new();
+            collect_diff_lua_files(&mod_path, Some(&mod_name), None, &mut direct_diffs);
+            if !has_kb && !has_joy && direct_diffs.is_empty() {
+                continue;
+            }
+            if has_kb {
                 collect_diff_lua_files(&kb_dir, Some(&mod_name), Some("keyboard"), &mut files);
             }
-            if joy_dir.is_dir() {
+            if has_joy {
                 collect_diff_lua_files(&joy_dir, Some(&mod_name), Some("joystick"), &mut files);
             }
+            files.extend(direct_diffs);
             sub_targets.push(mod_name);
         }
     }
@@ -493,12 +505,11 @@ pub struct DcsKeyChord {
 
 impl DcsKeyChord {
     pub fn normalized(key: impl Into<String>, mut reformers: Vec<String>) -> Self {
+        let key = key.into();
+        reformers.retain(|r| r != &key);
         reformers.sort_by(|a, b| dcs_modifier_rank(a).cmp(&dcs_modifier_rank(b)));
         reformers.dedup();
-        Self {
-            key: key.into(),
-            reformers,
-        }
+        Self { key, reformers }
     }
 
     pub fn from_x56_keys(keys: &[String]) -> Result<Self, GameError> {
@@ -547,13 +558,9 @@ impl DcsKeyChord {
             if rt.is_empty() {
                 continue;
             }
-            if let Some(x56_r) = dcs_key_to_x56_key(rt) {
-                if let Some(dcs_r) = x56_key_to_dcs_key(x56_r) {
-                    norm_refs.push(dcs_r.to_string());
-                    continue;
-                }
-            }
-            norm_refs.push(rt.to_string());
+            let x56_r = dcs_key_to_x56_key(rt)?;
+            let dcs_r = x56_key_to_dcs_key(x56_r)?;
+            norm_refs.push(dcs_r.to_string());
         }
 
         Some(Self::normalized(dcs_main, norm_refs))
@@ -769,9 +776,9 @@ impl<'a> LuaParser<'a> {
                 if let Some((eqs, content_start)) = self.match_long_bracket_open(self.pos) {
                     let _ = self.read_long_bracket(eqs, content_start)?;
                 } else {
-                    while let Some(b) = self.peek() {
-                        self.pos += 1;
-                        if b == b'\n' {
+                    while let Some(ch) = self.src[self.pos..].chars().next() {
+                        self.pos += ch.len_utf8();
+                        if ch == '\n' {
                             break;
                         }
                     }
@@ -790,6 +797,7 @@ impl<'a> LuaParser<'a> {
             .ok_or_else(|| GameError::InvalidInput("expected Lua string".into()))?;
         self.pos += 1;
         let mut out = String::new();
+        let mut pending_bytes: Vec<u8> = Vec::new();
         while !self.is_eof() {
             let rest = &self.src[self.pos..];
             let Some(ch) = rest.chars().next() else {
@@ -797,6 +805,7 @@ impl<'a> LuaParser<'a> {
             };
             self.pos += ch.len_utf8();
             if ch as u32 == quote as u32 {
+                flush_lua_bytes(&mut pending_bytes, &mut out);
                 return Ok(out);
             }
             if ch == '\\' {
@@ -805,16 +814,58 @@ impl<'a> LuaParser<'a> {
                 })?;
                 self.pos += esc.len_utf8();
                 match esc {
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    '\\' => out.push('\\'),
-                    '"' => out.push('"'),
-                    '\'' => out.push('\''),
-                    '\n' => out.push('\n'),
-                    other => out.push(other),
+                    '0'..='9' => {
+                        let mut val: u16 = (esc as u8 - b'0') as u16;
+                        for _ in 0..2 {
+                            if let Some(d) = self.peek().filter(|b| b.is_ascii_digit()) {
+                                val = val * 10 + (d - b'0') as u16;
+                                self.pos += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if val > 255 {
+                            return Err(GameError::InvalidInput(format!(
+                                "Lua decimal escape '\\{val}' exceeds 255"
+                            )));
+                        }
+                        pending_bytes.push(val as u8);
+                    }
+                    other_esc => {
+                        flush_lua_bytes(&mut pending_bytes, &mut out);
+                        match other_esc {
+                            'a' => out.push('\x07'),
+                            'b' => out.push('\x08'),
+                            'f' => out.push('\x0c'),
+                            'n' => out.push('\n'),
+                            'r' => out.push('\r'),
+                            't' => out.push('\t'),
+                            'v' => out.push('\x0b'),
+                            '\\' => out.push('\\'),
+                            '"' => out.push('"'),
+                            '\'' => out.push('\''),
+                            '\n' => out.push('\n'),
+                            '\r' => {
+                                if self.peek() == Some(b'\n') {
+                                    self.pos += 1;
+                                }
+                                out.push('\n');
+                            }
+                            'z' => {
+                                while let Some(b) = self.peek() {
+                                    if b.is_ascii_whitespace() {
+                                        self.pos += 1;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
+                            other => out.push(other),
+                        }
+                    }
                 }
             } else {
+                flush_lua_bytes(&mut pending_bytes, &mut out);
                 out.push(ch);
             }
         }
@@ -864,14 +915,14 @@ impl<'a> LuaParser<'a> {
         }
 
         // Number / boolean / nil / identifier expression
-        while let Some(ch) = self.peek() {
-            if ch == b',' || ch == b';' || ch == b'}' || ch.is_ascii_whitespace() {
+        while let Some(ch) = self.src[self.pos..].chars().next() {
+            if ch == ',' || ch == ';' || ch == '}' || ch.is_ascii_whitespace() {
                 break;
             }
             if self.starts_with("--") {
                 break;
             }
-            self.pos += 1;
+            self.pos += ch.len_utf8();
         }
         let val_end = self.pos;
         if val_end == val_start {
@@ -1017,20 +1068,20 @@ impl<'a> LuaParser<'a> {
             if self.peek() == Some(b'{') {
                 return self.parse_table();
             }
-            if self.starts_with("local") {
-                self.pos += 5;
+            if matches!(self.peek(), Some(b'"') | Some(b'\'')) {
+                let _ = self.parse_quoted_string()?;
                 continue;
             }
-            if self.starts_with("return") {
-                self.pos += 6;
+            if let Some((eqs, content_start)) = self.match_long_bracket_open(self.pos) {
+                let _ = self.read_long_bracket(eqs, content_start)?;
                 continue;
             }
             if let Some(_ident) = self.parse_ident() {
                 self.skip_ws_and_comments()?;
                 if self.peek() == Some(b'=') {
                     self.pos += 1;
-                    continue;
                 }
+                continue;
             }
             if let Some(ch) = self.src[self.pos..].chars().next() {
                 self.pos += ch.len_utf8();
@@ -1042,6 +1093,36 @@ impl<'a> LuaParser<'a> {
             "missing root diff table in DCS .diff.lua".into(),
         ))
     }
+}
+
+fn flush_lua_bytes(pending: &mut Vec<u8>, out: &mut String) {
+    if pending.is_empty() {
+        return;
+    }
+    let mut slice = pending.as_slice();
+    while !slice.is_empty() {
+        match std::str::from_utf8(slice) {
+            Ok(valid) => {
+                out.push_str(valid);
+                break;
+            }
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if valid_up_to > 0 {
+                    if let Ok(valid) = std::str::from_utf8(&slice[..valid_up_to]) {
+                        out.push_str(valid);
+                    }
+                }
+                if let Some(&bad) = slice.get(valid_up_to) {
+                    out.push(bad as char);
+                    slice = &slice[valid_up_to + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    pending.clear();
 }
 
 fn lua_key_str(key: &LuaKey) -> Option<&str> {
@@ -1154,11 +1235,23 @@ fn parse_dcs_lua(lua: &str) -> Result<(LuaTableNode, BTreeMap<String, DcsKeyDiff
 }
 
 fn lua_escape_string(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\x07' => out.push_str("\\a"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x0b' => out.push_str("\\v"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\{:03}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn format_binding_list_table(entries: &[DcsBindingEntry], base_indent: &str) -> String {
@@ -1312,18 +1405,39 @@ impl DcsDiffLuaDocument {
                 )));
             };
 
-            let mut updated_added: Vec<DcsBindingEntry> = self
-                .key_diffs
-                .get(&hash)
-                .map(|d| {
-                    d.added
-                        .iter()
-                        .filter(|b| b.key.trim().to_ascii_uppercase().starts_with("JOY_"))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            updated_added.push(new_entry);
+            let is_joy_or_mouse = |b: &DcsBindingEntry| -> bool {
+                let k = b.key.trim().to_ascii_uppercase();
+                k.starts_with("JOY_")
+                    || k.starts_with("MOUSE_")
+                    || b.reformers.iter().any(|r| {
+                        let ru = r.trim().to_ascii_uppercase();
+                        ru.starts_with("JOY_") || ru.starts_with("MOUSE_")
+                    })
+            };
+
+            let mut updated_added: Vec<DcsBindingEntry> = Vec::new();
+            let mut placed_primary_keyboard = false;
+            if let Some(diff) = self.key_diffs.get(&hash) {
+                for existing in &diff.added {
+                    if is_joy_or_mouse(existing) {
+                        updated_added.push(existing.clone());
+                    } else if existing == &new_entry {
+                        if !placed_primary_keyboard {
+                            updated_added.push(existing.clone());
+                            placed_primary_keyboard = true;
+                        }
+                    } else if !placed_primary_keyboard {
+                        updated_added.push(new_entry.clone());
+                        placed_primary_keyboard = true;
+                    } else {
+                        // Preserve secondary keyboard bindings
+                        updated_added.push(existing.clone());
+                    }
+                }
+            }
+            if !placed_primary_keyboard {
+                updated_added.push(new_entry);
+            }
 
             if let Some(added_field) = entry_tbl
                 .fields
@@ -1376,7 +1490,8 @@ impl DcsDiffLuaDocument {
         self.resync()
     }
 
-    /// Mueve las asignaciones `JOY_BTN*` que coincidan con `target_button_id` desde `added` a `removed`.
+    /// Elimina las asignaciones `JOY_BTN*` (en `key` o `reformers`) que coincidan con
+    /// `target_button_id` tanto en `added` como en `changed`, sin fabricar entradas en `removed`.
     pub fn strip_joy_button_from_action(
         &mut self,
         hash: &str,
@@ -1386,106 +1501,89 @@ impl DcsDiffLuaDocument {
             return Ok(false);
         };
 
-        let mut remaining_added = Vec::new();
-        let mut moved_to_removed = Vec::new();
-        for entry in &diff.added {
-            if dcs_joy_input_to_button_id(&entry.key, self.device_kind).as_deref()
-                == Some(target_button_id)
-            {
-                moved_to_removed.push(entry.clone());
-            } else {
-                remaining_added.push(entry.clone());
-            }
-        }
+        let matches_btn = |entry: &DcsBindingEntry| -> bool {
+            entry_matches_dcs_button(entry, self.device_kind, target_button_id)
+        };
 
-        if moved_to_removed.is_empty() {
+        let remaining_added: Vec<DcsBindingEntry> = diff
+            .added
+            .iter()
+            .filter(|e| !matches_btn(e))
+            .cloned()
+            .collect();
+        let remaining_changed: Vec<DcsBindingEntry> = diff
+            .changed
+            .iter()
+            .filter(|e| !matches_btn(e))
+            .cloned()
+            .collect();
+
+        let added_stripped = remaining_added.len() != diff.added.len();
+        let changed_stripped = remaining_changed.len() != diff.changed.len();
+        if !added_stripped && !changed_stripped {
             return Ok(false);
         }
 
-        let mut updated_removed = diff.removed.clone();
-        for m in moved_to_removed {
-            if !updated_removed.contains(&m) {
-                updated_removed.push(m);
-            }
+        if added_stripped {
+            patch_diff_list_field(&mut self.raw_lua, hash, "added", &remaining_added)?;
         }
-
-        // Aplicar parches quirúrgicos sobre `added` y `removed` (de derecha a izquierda si ambos existen)
-        let (root, _) = parse_dcs_lua(&self.raw_lua)?;
-        let Some(kd_field) = root
-            .fields
-            .iter()
-            .find(|f| lua_key_str(&f.key) == Some("keyDiffs"))
-        else {
-            return Ok(false);
-        };
-        let LuaVal::Table(kd_table) = &kd_field.val else {
-            return Ok(false);
-        };
-        let Some(entry_field) = kd_table
-            .fields
-            .iter()
-            .find(|f| lua_key_str(&f.key) == Some(hash))
-        else {
-            return Ok(false);
-        };
-        let LuaVal::Table(entry_tbl) = &entry_field.val else {
-            return Ok(false);
-        };
-
-        if let Some(added_field) = entry_tbl
-            .fields
-            .iter()
-            .find(|f| lua_key_str(&f.key) == Some("added"))
-        {
-            let base_indent = indent_before(&self.raw_lua, added_field.field_start);
-            let formatted = format_binding_list_table(&remaining_added, &base_indent);
-            self.raw_lua
-                .replace_range(added_field.val_start..added_field.val_end, &formatted);
-        }
-
-        // Re-parsear tras la primera mutación para obtener offsets exactos de `removed`
-        let (root_after, _) = parse_dcs_lua(&self.raw_lua)?;
-        let Some(kd_after) = root_after
-            .fields
-            .iter()
-            .find(|f| lua_key_str(&f.key) == Some("keyDiffs"))
-        else {
-            return self.resync().map(|_| true);
-        };
-        let LuaVal::Table(kd_tbl_after) = &kd_after.val else {
-            return self.resync().map(|_| true);
-        };
-        let Some(entry_after) = kd_tbl_after
-            .fields
-            .iter()
-            .find(|f| lua_key_str(&f.key) == Some(hash))
-        else {
-            return self.resync().map(|_| true);
-        };
-        let LuaVal::Table(entry_tbl_after) = &entry_after.val else {
-            return self.resync().map(|_| true);
-        };
-
-        if let Some(removed_field) = entry_tbl_after
-            .fields
-            .iter()
-            .find(|f| lua_key_str(&f.key) == Some("removed"))
-        {
-            let base_indent = indent_before(&self.raw_lua, removed_field.field_start);
-            let formatted = format_binding_list_table(&updated_removed, &base_indent);
-            self.raw_lua
-                .replace_range(removed_field.val_start..removed_field.val_end, &formatted);
-        } else {
-            let entry_indent = indent_before(&self.raw_lua, entry_after.field_start);
-            let field_indent = format!("{entry_indent}\t");
-            let formatted = format_binding_list_table(&updated_removed, &field_indent);
-            let insert_text = format!("\n{field_indent}[\"removed\"] = {formatted},");
-            insert_field_into_lua_table(&mut self.raw_lua, entry_tbl_after, &insert_text);
+        if changed_stripped {
+            patch_diff_list_field(&mut self.raw_lua, hash, "changed", &remaining_changed)?;
         }
 
         self.resync()?;
         Ok(true)
     }
+}
+
+fn entry_matches_dcs_button(
+    entry: &DcsBindingEntry,
+    device_kind: DeviceKind,
+    target_button_id: &str,
+) -> bool {
+    dcs_joy_input_to_button_id(&entry.key, device_kind).as_deref() == Some(target_button_id)
+        || entry.reformers.iter().any(|r| {
+            dcs_joy_input_to_button_id(r, device_kind).as_deref() == Some(target_button_id)
+        })
+}
+
+fn patch_diff_list_field(
+    raw_lua: &mut String,
+    hash: &str,
+    field_name: &str,
+    entries: &[DcsBindingEntry],
+) -> Result<(), GameError> {
+    let (root, _) = parse_dcs_lua(raw_lua)?;
+    let Some(kd_field) = root
+        .fields
+        .iter()
+        .find(|f| lua_key_str(&f.key) == Some("keyDiffs"))
+    else {
+        return Ok(());
+    };
+    let LuaVal::Table(kd_table) = &kd_field.val else {
+        return Ok(());
+    };
+    let Some(entry_field) = kd_table
+        .fields
+        .iter()
+        .find(|f| lua_key_str(&f.key) == Some(hash))
+    else {
+        return Ok(());
+    };
+    let LuaVal::Table(entry_tbl) = &entry_field.val else {
+        return Ok(());
+    };
+    if let Some(target_field) = entry_tbl
+        .fields
+        .iter()
+        .find(|f| lua_key_str(&f.key) == Some(field_name))
+    {
+        let base_indent = indent_before(raw_lua, target_field.field_start);
+        let formatted = format_binding_list_table(entries, &base_indent);
+        raw_lua.replace_range(target_field.val_start..target_field.val_end, &formatted);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1544,9 +1642,34 @@ pub fn audit_profile_against_dcs(
     let mut uinput_buttons: BTreeMap<String, Vec<ModeSlot>> = BTreeMap::new();
 
     if let Some(prog) = &profile.programming {
+        for button_id in prog.configured_native_buttons_for_game(DCS_GAME_SLUG) {
+            match prog.native_binding_actions_for_game(&button_id, DCS_GAME_SLUG) {
+                Ok(actions) => {
+                    if !report
+                        .native_hold_buttons
+                        .iter()
+                        .any(|h| h.button_id == button_id)
+                    {
+                        report
+                            .native_hold_buttons
+                            .push(NativeHoldInfo { button_id, actions });
+                    }
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    if !report.native_binding_errors.contains(&msg) {
+                        report.native_binding_errors.push(msg);
+                    }
+                }
+            }
+        }
+
         for mode in ModeSlot::ALL {
             let bindings = prog.bindings_for(mode);
             for (button_id, cell) in &bindings.cells {
+                if prog.is_native_button(button_id) {
+                    continue;
+                }
                 if !cell.is_assigned() {
                     continue;
                 }
@@ -1662,10 +1785,14 @@ pub fn audit_profile_against_dcs(
     let mut joy_actions_by_btn: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (hash, diff) in &doc.key_diffs {
         for entry in diff.added.iter().chain(diff.changed.iter()) {
-            if let Some(btn_id) = dcs_joy_input_to_button_id(&entry.key, doc.device_kind) {
-                let list = joy_actions_by_btn.entry(btn_id).or_default();
-                if !list.contains(hash) {
-                    list.push(hash.clone());
+            for input_name in std::iter::once(entry.key.as_str())
+                .chain(entry.reformers.iter().map(String::as_str))
+            {
+                if let Some(btn_id) = dcs_joy_input_to_button_id(input_name, doc.device_kind) {
+                    let list = joy_actions_by_btn.entry(btn_id).or_default();
+                    if !list.contains(hash) {
+                        list.push(hash.clone());
+                    }
                 }
             }
         }
@@ -1678,6 +1805,16 @@ pub fn audit_profile_against_dcs(
                 modes: modes.clone(),
                 actions,
             });
+        } else if let Some(existing) = report
+            .native_hold_buttons
+            .iter_mut()
+            .find(|h| h.button_id == button_id)
+        {
+            for action in actions {
+                if !existing.actions.contains(&action) {
+                    existing.actions.push(action);
+                }
+            }
         } else {
             report
                 .native_hold_buttons
@@ -1705,8 +1842,15 @@ pub fn import_dcs_into_profile(
             sync_keys_from_binds,
         } => {
             for slot in ModeSlot::ALL {
-                let bindings = prog.bindings_for_mut(slot);
-                for cell in bindings.cells.values_mut() {
+                let button_ids: Vec<String> =
+                    prog.bindings_for(slot).cells.keys().cloned().collect();
+                for button_id in button_ids {
+                    if prog.is_native_button(&button_id) {
+                        continue;
+                    }
+                    let Some(cell) = prog.bindings_for_mut(slot).cells.get_mut(&button_id) else {
+                        continue;
+                    };
                     if !cell.is_assigned() || cell.is_sequence() {
                         continue;
                     }
@@ -1750,16 +1894,21 @@ pub fn import_dcs_into_profile(
             let mut joy_to_actions: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (hash, diff) in &doc.key_diffs {
                 for entry in diff.added.iter().chain(diff.changed.iter()) {
-                    if let Some(btn_id) = dcs_joy_input_to_button_id(&entry.key, doc.device_kind) {
-                        let list = joy_to_actions.entry(btn_id).or_default();
-                        if !list.contains(hash) {
-                            list.push(hash.clone());
+                    for input_name in std::iter::once(entry.key.as_str())
+                        .chain(entry.reformers.iter().map(String::as_str))
+                    {
+                        if let Some(btn_id) =
+                            dcs_joy_input_to_button_id(input_name, doc.device_kind)
+                        {
+                            let list = joy_to_actions.entry(btn_id).or_default();
+                            if !list.contains(hash) {
+                                list.push(hash.clone());
+                            }
                         }
                     }
                 }
             }
 
-            let target_bindings = prog.bindings_for_mut(target_mode);
             for (button_id, actions) in joy_to_actions {
                 let mut found_chord: Option<DcsKeyChord> = None;
                 for hash in &actions {
@@ -1780,11 +1929,12 @@ pub fn import_dcs_into_profile(
                     continue;
                 };
 
-                let already_assigned = target_bindings
+                let already_configured = prog
+                    .bindings_for(target_mode)
                     .cells
                     .get(&button_id)
-                    .is_some_and(CommandCell::is_assigned);
-                if already_assigned && !overwrite {
+                    .is_some_and(CommandCell::is_configured);
+                if already_configured && !overwrite {
                     report.cells_skipped += 1;
                     continue;
                 }
@@ -1797,16 +1947,26 @@ pub fn import_dcs_into_profile(
                     .map(String::from)
                     .unwrap_or_else(|| button_id.clone());
 
-                let mut new_cell = CommandCell {
-                    button_id: button_id.clone(),
-                    name: display_name,
-                    keys: chord.to_x56_keys(),
-                    steps: Vec::new(),
-                    ed_actions: Vec::new(),
-                    game_actions: BTreeMap::new(),
-                };
+                let mut new_cell = prog
+                    .bindings_for(target_mode)
+                    .cells
+                    .get(&button_id)
+                    .cloned()
+                    .unwrap_or_else(|| CommandCell {
+                        button_id: button_id.clone(),
+                        ..CommandCell::default()
+                    });
+                new_cell.button_id = button_id.clone();
+                new_cell.name = display_name;
+                new_cell.keys = chord.to_x56_keys();
+                new_cell.steps.clear();
                 new_cell.set_actions_for_game(DCS_GAME_SLUG, actions);
-                target_bindings.cells.insert(button_id, new_cell);
+                prog.bindings_for_mut(target_mode)
+                    .cells
+                    .insert(button_id.clone(), new_cell);
+                if overwrite {
+                    prog.set_binding_mode(button_id, BindingMode::Keyboard);
+                }
                 report.cells_imported += 1;
             }
         }
@@ -1818,9 +1978,11 @@ pub fn import_dcs_into_profile(
 
     let assigned_chords: BTreeSet<DcsKeyChord> = ModeSlot::ALL
         .into_iter()
-        .flat_map(|m| prog.bindings_for(m).cells.values())
-        .filter(|c| c.is_assigned() && !c.is_sequence())
-        .filter_map(|c| DcsKeyChord::from_x56_keys(&c.keys).ok())
+        .flat_map(|m| prog.bindings_for(m).cells.iter())
+        .filter(|(button_id, c)| {
+            !prog.is_native_button(button_id) && c.is_assigned() && !c.is_sequence()
+        })
+        .filter_map(|(_, c)| DcsKeyChord::from_x56_keys(&c.keys).ok())
         .collect();
 
     for (hash, diff) in &doc.key_diffs {
@@ -1868,8 +2030,12 @@ pub fn export_profile_to_dcs(
 
     let mut uinput_buttons = HashSet::new();
     if let Some(prog) = &profile.programming {
+        report.native_buttons = prog.configured_native_buttons_for_game(DCS_GAME_SLUG);
         for mode in ModeSlot::ALL {
             for (button_id, cell) in &prog.bindings_for(mode).cells {
+                if prog.is_native_button(button_id) {
+                    continue;
+                }
                 if !cell.is_assigned() {
                     continue;
                 }
@@ -1900,10 +2066,17 @@ pub fn export_profile_to_dcs(
     if opts.strip_conflicting_interface0 && !uinput_buttons.is_empty() {
         let mut to_strip: Vec<(String, String)> = Vec::new();
         for (hash, diff) in &doc.key_diffs {
-            for entry in &diff.added {
-                if let Some(btn_id) = dcs_joy_input_to_button_id(&entry.key, doc.device_kind) {
-                    if uinput_buttons.contains(&btn_id) {
-                        to_strip.push((hash.clone(), btn_id));
+            for entry in diff.added.iter().chain(diff.changed.iter()) {
+                for input_name in std::iter::once(entry.key.as_str())
+                    .chain(entry.reformers.iter().map(String::as_str))
+                {
+                    if let Some(btn_id) = dcs_joy_input_to_button_id(input_name, doc.device_kind) {
+                        if uinput_buttons.contains(&btn_id) {
+                            let pair = (hash.clone(), btn_id);
+                            if !to_strip.contains(&pair) {
+                                to_strip.push(pair);
+                            }
+                        }
                     }
                 }
             }
@@ -1950,6 +2123,7 @@ pub fn install_dcs_to_dir(
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.eq_ignore_ascii_case("keyboard"));
+    let dir_is_module = dir.join("keyboard").is_dir() || dir.join("joystick").is_dir();
 
     let dest_dir = if dir_is_keyboard {
         dir.to_path_buf()
@@ -1960,7 +2134,46 @@ pub fn install_dcs_to_dir(
         .filter(|s| !s.is_empty())
     {
         let valid_sub = validate_sub_target_rel(sub)?;
-        dir.join(valid_sub).join("keyboard")
+        let dir_matches_sub = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(valid_sub));
+        if dir_matches_sub {
+            dir.join("keyboard")
+        } else {
+            dir.join(valid_sub).join("keyboard")
+        }
+    } else if dir_is_module {
+        dir.join("keyboard")
+    } else if let Ok(inst) = inspect_dcs_input_dir(dir, "Install") {
+        if inst.sub_targets.is_empty() {
+            dir.to_path_buf()
+        } else {
+            let active_mod = inst.active_file.as_deref().and_then(|p| {
+                p.components().find_map(|c| {
+                    let s = c.as_os_str().to_string_lossy();
+                    inst.sub_targets
+                        .iter()
+                        .find(|m| m.as_str() == s.as_ref())
+                        .cloned()
+                })
+            });
+            let chosen_mod = active_mod
+                .or_else(|| {
+                    inst.sub_targets
+                        .iter()
+                        .find(|m| {
+                            !m.eq_ignore_ascii_case("uilayer") && !m.eq_ignore_ascii_case("default")
+                        })
+                        .cloned()
+                })
+                .or_else(|| inst.sub_targets.first().cloned());
+            if let Some(m) = chosen_mod {
+                dir.join(m).join("keyboard")
+            } else {
+                dir.to_path_buf()
+            }
+        }
     } else {
         dir.to_path_buf()
     };
@@ -1976,11 +2189,23 @@ pub fn install_dcs_to_dir(
         report.backup_path = backup_file_if_exists(&dest_path)?;
     }
 
-    fs::write(&dest_path, doc.to_lua()).map_err(|source| GameError::Io {
-        path: dest_path.clone(),
-        source,
-    })?;
+    atomic_write_file(&dest_path, doc.to_lua().as_bytes())?;
     report.output_path = Some(dest_path.clone());
+
+    if opts.activate_preset {
+        let active_path = dest_dir.join("Keyboard.diff.lua");
+        if active_path == dest_path {
+            report.preset_backup = report.backup_path.clone();
+            report.preset_activated = true;
+        } else {
+            if opts.create_backup {
+                report.preset_backup = backup_file_if_exists(&active_path)?;
+            }
+            atomic_write_file(&active_path, doc.to_lua().as_bytes())?;
+            report.preset_activated = true;
+        }
+    }
+
     Ok(dest_path)
 }
 
@@ -2008,7 +2233,7 @@ impl DcsAdapter {
                 supports_export: true,
                 supports_inject: true,
                 supports_sub_target: true,
-                supports_start_preset: false,
+                supports_start_preset: true,
                 supports_strip_interface0: true,
                 file_extensions: &["lua"],
             },
@@ -2023,28 +2248,46 @@ impl DcsAdapter {
             return DcsDiffLuaDocument::load_from_file(path);
         }
         let installations = detect_dcs_installations();
+        Self::resolve_dcs_doc_from_installations(&installations, sub_target)
+    }
+
+    fn resolve_dcs_doc_from_installations(
+        installations: &[GameInstallation],
+        sub_target: Option<&str>,
+    ) -> Result<DcsDiffLuaDocument, GameError> {
         if let Some(sub) = sub_target.map(str::trim).filter(|s| !s.is_empty()) {
-            for inst in &installations {
-                if let Some(f) = inst.files.iter().find(|f| {
+            for inst in installations {
+                for f in inst.files.iter().filter(|f| {
                     f.path
                         .components()
                         .any(|c| c.as_os_str().to_string_lossy() == sub)
                         && f.version_label.as_deref() == Some("keyboard")
                 }) {
-                    return DcsDiffLuaDocument::load_from_file(&f.path);
+                    if let Ok(doc) = DcsDiffLuaDocument::load_from_file(&f.path) {
+                        return Ok(doc);
+                    }
                 }
-                if let Some(f) = inst.files.iter().find(|f| {
+                for f in inst.files.iter().filter(|f| {
                     f.path
                         .components()
                         .any(|c| c.as_os_str().to_string_lossy() == sub)
                 }) {
-                    return DcsDiffLuaDocument::load_from_file(&f.path);
+                    if let Ok(doc) = DcsDiffLuaDocument::load_from_file(&f.path) {
+                        return Ok(doc);
+                    }
                 }
             }
         }
         for inst in installations {
-            if let Some(active) = inst.active_file {
-                return DcsDiffLuaDocument::load_from_file(active);
+            if let Some(active) = &inst.active_file {
+                if let Ok(doc) = DcsDiffLuaDocument::load_from_file(active) {
+                    return Ok(doc);
+                }
+            }
+            for f in &inst.files {
+                if let Ok(doc) = DcsDiffLuaDocument::load_from_file(&f.path) {
+                    return Ok(doc);
+                }
             }
         }
         DcsDiffLuaDocument::builtin_template()
@@ -2069,6 +2312,21 @@ impl GameAdapter for DcsAdapter {
         Ok(audit_profile_against_dcs(profile, &doc))
     }
 
+    fn audit_with_sub_target(
+        &self,
+        profile: &FullProfile,
+        file_path: Option<&Path>,
+        sub_target: Option<&str>,
+    ) -> Result<GameAuditReport, GameError> {
+        let doc = Self::resolve_dcs_doc(file_path, sub_target)?;
+        Ok(audit_profile_against_dcs(profile, &doc))
+    }
+
+    fn default_export_file_name(&self, preset_name: &str) -> String {
+        let stem = sanitize_file_stem(preset_name, "X56Deck_dcs");
+        format!("{stem}.diff.lua")
+    }
+
     fn import(
         &self,
         profile: &mut FullProfile,
@@ -2091,10 +2349,7 @@ impl GameAdapter for DcsAdapter {
         if opts.create_backup {
             report.backup_path = backup_file_if_exists(output_path)?;
         }
-        fs::write(output_path, doc.to_lua()).map_err(|source| GameError::Io {
-            path: output_path.to_path_buf(),
-            source,
-        })?;
+        atomic_write_file(output_path, doc.to_lua().as_bytes())?;
         report.output_path = Some(output_path.to_path_buf());
         Ok(report)
     }
@@ -2310,8 +2565,11 @@ return diff
             .get("d84pnilu84cdnilvdnilvpnilvunil")
             .unwrap();
         assert!(fire.added.is_empty());
-        assert_eq!(fire.removed.len(), 1);
-        assert_eq!(fire.removed[0].key, "JOY_BTN1");
+        assert!(
+            fire.removed.is_empty(),
+            "user-added JOY_BTN1 must be deleted without fabricating removed: {:?}",
+            fire.removed
+        );
 
         let gear_diff = reparsed
             .key_diffs
@@ -2420,5 +2678,400 @@ return diff
         assert_eq!(inst.files.len(), 2);
 
         let _ = fs::remove_dir_all(&input_root);
+    }
+
+    #[test]
+    fn lua_parser_handles_utf8_in_values_decimal_and_control_escapes_and_quoted_braces() {
+        let lua = r#"
+local header = "skip { fake table } here"
+local long_note = [[ also { ignore } this ]]
+local diff = {
+	["keyDiffs"] = {
+		["d100"] = {
+			["added"] = {
+				[1] = {
+					["key"] = "G",
+				},
+			},
+			["name"] = "Escapes \065 \195\177 \a\b\f\v \z
+				tail",
+			["custom_utf8"] = ñandú,
+		},
+	},
+}
+return diff
+"#;
+        let doc = DcsDiffLuaDocument::parse(lua).expect("UTF-8 & Lua escapes parse without panic");
+        let diff = doc.key_diffs.get("d100").expect("d100 parsed");
+        assert_eq!(diff.name, "Escapes A ñ \x07\x08\x0c\x0b tail");
+        assert_eq!(diff.added.len(), 1);
+        assert_eq!(diff.added[0].key, "G");
+    }
+
+    #[test]
+    fn strips_changed_and_added_conflicts_without_fabricating_removed() {
+        let lua = r#"local diff = {
+	["keyDiffs"] = {
+		["d1"] = {
+			["added"] = {
+				[1] = { ["key"] = "JOY_BTN1" },
+				[2] = { ["key"] = "Space" },
+			},
+			["changed"] = {
+				[1] = { ["key"] = "JOY_BTN1" },
+			},
+			["removed"] = {
+				[1] = { ["key"] = "Return" },
+			},
+			["name"] = "Trigger Fire",
+		},
+	},
+}
+return diff
+"#;
+        let mut doc = DcsDiffLuaDocument::parse(lua).unwrap();
+        let stripped = doc
+            .strip_joy_button_from_action("d1", "stick_trigger")
+            .unwrap();
+        assert!(stripped);
+
+        let reparsed = DcsDiffLuaDocument::parse(doc.to_lua()).unwrap();
+        let d1 = reparsed.key_diffs.get("d1").unwrap();
+        assert_eq!(d1.added.len(), 1);
+        assert_eq!(d1.added[0].key, "Space");
+        assert!(d1.changed.is_empty());
+        assert_eq!(d1.removed.len(), 1);
+        assert_eq!(d1.removed[0].key, "Return");
+    }
+
+    #[test]
+    fn preserves_secondary_keyboard_and_mouse_bindings_and_handles_joy_reformers_and_dup_mods() {
+        let lua = r#"local diff = {
+	["keyDiffs"] = {
+		["d68"] = {
+			["added"] = {
+				[1] = { ["key"] = "G" },
+				[2] = { ["key"] = "F10" },
+				[3] = { ["key"] = "MOUSE_BTN2" },
+				[4] = { ["key"] = "JOY_BTN1" },
+			},
+			["name"] = "Gear",
+		},
+		["d99"] = {
+			["added"] = {
+				[1] = {
+					["key"] = "H",
+					["reformers"] = {
+						[1] = "JOY_BTN6",
+					},
+				},
+			},
+			["name"] = "Pinky Mod Action",
+		},
+	},
+}
+return diff
+"#;
+        let mut doc = DcsDiffLuaDocument::parse(lua).unwrap();
+        let chord = DcsKeyChord::from_x56_keys(&["LAlt".into(), "G".into()]).unwrap();
+        doc.set_action_keyboard_binding("d68", &chord).unwrap();
+        let d68 = doc.key_diffs.get("d68").unwrap();
+        assert_eq!(d68.added.len(), 4);
+        assert_eq!(d68.added[0].key, "G");
+        assert_eq!(d68.added[0].reformers, vec!["LAlt"]);
+        assert_eq!(d68.added[1].key, "F10");
+        assert_eq!(d68.added[2].key, "MOUSE_BTN2");
+        assert_eq!(d68.added[3].key, "JOY_BTN1");
+
+        // Duplicate modifier chord collapses cleanly
+        let dup = DcsKeyChord::from_x56_keys(&["LCtrl".into(), "LCtrl".into()]).unwrap();
+        assert_eq!(dup.key, "LCtrl");
+        assert!(dup.reformers.is_empty());
+        assert_eq!(dup.to_x56_keys(), vec!["LCtrl"]);
+
+        // Joystick reformer is never parsed as uinput keyboard chord
+        assert_eq!(DcsKeyChord::from_dcs_parts("H", &["JOY_BTN6".into()]), None);
+
+        // Audit detects JOY_BTN6 reformer conflict when stick_pinkie is uinput
+        let mut prof = FullProfile::new("Pinky Conflict");
+        let prog = prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        prog.set_cell(
+            ModeSlot::M1,
+            CommandCell {
+                button_id: "stick_pinkie".into(),
+                name: "Pinky".into(),
+                keys: vec!["P".into()],
+                ..CommandCell::default()
+            },
+        );
+        let audit = audit_profile_against_dcs(&prof, &doc);
+        assert!(audit
+            .interface0_conflicts
+            .iter()
+            .any(|c| c.button_id == "stick_pinkie" && c.actions.contains(&"d99".to_string())));
+
+        // ImportToMode does not import invalid JOY_BTN5 as a uinput key
+        let mut import_prof = FullProfile::new("Import Pinky");
+        let imp = import_dcs_into_profile(
+            &mut import_prof,
+            &doc,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: true,
+            },
+        )
+        .unwrap();
+        assert!(imp
+            .native_holds_preserved
+            .contains(&"stick_pinkie".to_string()));
+        assert!(import_prof
+            .programming
+            .as_ref()
+            .unwrap()
+            .get_cell(ModeSlot::M1, "stick_pinkie")
+            .is_none());
+
+        // Export strips conflicting JOY_BTN5 reformer entry
+        let (exported, exp_rep) =
+            export_profile_to_dcs(&prof, &doc, &GameExportOptions::default()).unwrap();
+        assert!(exp_rep
+            .conflicts_stripped
+            .contains(&("d99".to_string(), "stick_pinkie".to_string())));
+        assert!(exported.key_diffs.get("d99").unwrap().added.is_empty());
+    }
+
+    #[test]
+    fn install_inspect_and_resolve_dcs_edge_cases() {
+        let unique = format!(
+            "x56linux_dcs_edge_{}_{}",
+            std::process::id(),
+            unix_timestamp_secs()
+        );
+        let input_root = std::env::temp_dir().join(unique);
+        let mod_dir = input_root.join("FA-18C_hornet");
+        let kb_dir = mod_dir.join("keyboard");
+        let mouse_dir = mod_dir.join("mouse");
+        let trackir_dir = mod_dir.join("trackir");
+        let stray_mouse = input_root.join("mouse");
+        let stray_empty = input_root.join("notes");
+        fs::create_dir_all(&kb_dir).unwrap();
+        fs::create_dir_all(&mouse_dir).unwrap();
+        fs::create_dir_all(&trackir_dir).unwrap();
+        fs::create_dir_all(&stray_mouse).unwrap();
+        fs::create_dir_all(&stray_empty).unwrap();
+        fs::write(mouse_dir.join("Mouse.diff.lua"), BUILTIN_DCS_TEMPLATE_LUA).unwrap();
+        fs::write(kb_dir.join("broken.diff.lua"), "{{{ not valid lua").unwrap();
+        fs::write(kb_dir.join("Keyboard.diff.lua"), BUILTIN_DCS_TEMPLATE_LUA).unwrap();
+
+        let root_inst = inspect_dcs_input_dir(&input_root, "Test").unwrap();
+        assert_eq!(root_inst.sub_targets, vec!["FA-18C_hornet".to_string()]);
+
+        let mod_inst = inspect_dcs_input_dir(&mod_dir, "Test").unwrap();
+        assert!(
+            mod_inst.sub_targets.is_empty(),
+            "mouse/ and trackir/ must not appear in sub_targets: {:?}",
+            mod_inst.sub_targets
+        );
+
+        // resolve_dcs_doc_from_installations skips broken.diff.lua and loads Keyboard.diff.lua
+        let mut broken_first_inst = root_inst.clone();
+        broken_first_inst.active_file = Some(kb_dir.join("broken.diff.lua"));
+        let resolved = DcsAdapter::resolve_dcs_doc_from_installations(
+            &[broken_first_inst],
+            Some("FA-18C_hornet"),
+        )
+        .expect("skips broken file and resolves valid diff");
+        assert!(resolved
+            .key_diffs
+            .contains_key("d68pnilunilcdnilvdnilvpnilvunil"));
+
+        // If all files are broken, falls back to builtin template
+        let mut only_broken = root_inst.clone();
+        only_broken
+            .files
+            .retain(|f| f.file_name == "broken.diff.lua");
+        only_broken.active_file = Some(kb_dir.join("broken.diff.lua"));
+        let fallback = DcsAdapter::resolve_dcs_doc_from_installations(&[only_broken], None)
+            .expect("falls back to builtin template");
+        assert!(fallback
+            .key_diffs
+            .contains_key("d68pnilunilcdnilvdnilvpnilvunil"));
+
+        // install_dcs_to_dir avoids doubling module dir & emits Keyboard.diff.lua when activate_preset=true
+        let doc = DcsDiffLuaDocument::builtin_template().unwrap();
+        let opts_mod = GameExportOptions {
+            preset_name: Some("MyPreset".into()),
+            sub_target: Some("FA-18C_hornet".into()),
+            activate_preset: true,
+            create_backup: true,
+            ..GameExportOptions::default()
+        };
+        let mut rep1 = GameExportReport {
+            game: GameId::DcsWorld,
+            preset_name: "MyPreset".into(),
+            ..GameExportReport::default()
+        };
+        let written1 = install_dcs_to_dir(&doc, &mod_dir, &opts_mod, &mut rep1).unwrap();
+        assert_eq!(written1, kb_dir.join("MyPreset.diff.lua"));
+        assert!(kb_dir.join("Keyboard.diff.lua").is_file());
+        assert!(rep1.preset_activated);
+        assert!(rep1.preset_backup.as_ref().is_some_and(|p| p.is_file()));
+
+        // When dir is Config/Input root and sub_target is None, writes inside existing module instead of root
+        let opts_root = GameExportOptions {
+            preset_name: Some("RootGuard".into()),
+            sub_target: None,
+            activate_preset: false,
+            create_backup: false,
+            ..GameExportOptions::default()
+        };
+        let mut rep2 = GameExportReport {
+            game: GameId::DcsWorld,
+            preset_name: "RootGuard".into(),
+            ..GameExportReport::default()
+        };
+        let written2 = install_dcs_to_dir(&doc, &input_root, &opts_root, &mut rep2).unwrap();
+        assert_eq!(written2, kb_dir.join("RootGuard.diff.lua"));
+        assert!(!input_root.join("RootGuard.diff.lua").exists());
+
+        // default_export_file_name & audit_with_sub_target
+        let adapter = DcsAdapter;
+        assert_eq!(
+            adapter.default_export_file_name("My Preset ñ/1"),
+            "My_Preset___1.diff.lua"
+        );
+        let audit_sub = adapter
+            .audit_with_sub_target(
+                &FullProfile::new("Empty"),
+                Some(&kb_dir.join("Keyboard.diff.lua")),
+                Some("FA-18C_hornet"),
+            )
+            .unwrap();
+        assert!(audit_sub.is_clean());
+
+        let _ = fs::remove_dir_all(&input_root);
+    }
+
+    #[test]
+    fn native_button_guards_preserve_interface0_and_other_games() {
+        let doc = DcsDiffLuaDocument::builtin_template().unwrap();
+        let mut prof = FullProfile::new("DCS Native");
+        let prog = prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        prog.set_binding_mode("stick_trigger", BindingMode::Joystick);
+
+        let mut trig = CommandCell {
+            button_id: "stick_trigger".into(),
+            name: "Trigger".into(),
+            keys: vec!["Space".into()],
+            ..CommandCell::default()
+        };
+        trig.set_actions_for_game(DCS_GAME_SLUG, vec!["d84pnilu84cdnilvdnilvpnilvunil".into()]);
+        trig.set_actions_for_game("elite_dangerous", vec!["PrimaryFire".into()]);
+        prog.set_cell(ModeSlot::M1, trig);
+
+        // Audit skips native button from uinput/missing_keys and puts it in native_hold_buttons
+        let audit = audit_profile_against_dcs(&prof, &doc);
+        assert!(audit.interface0_conflicts.is_empty());
+        assert!(audit.missing_keys.is_empty());
+        assert!(audit.is_clean());
+        assert!(audit
+            .native_hold_buttons
+            .iter()
+            .any(|h| h.button_id == "stick_trigger"));
+
+        // Export never strips JOY_BTN1 on native stick_trigger
+        let (exported, exp_rep) =
+            export_profile_to_dcs(&prof, &doc, &GameExportOptions::default()).unwrap();
+        assert!(exp_rep.conflicts_stripped.is_empty());
+        assert_eq!(
+            exported
+                .key_diffs
+                .get("d84pnilu84cdnilvdnilvpnilvunil")
+                .unwrap()
+                .added[0]
+                .key,
+            "JOY_BTN1"
+        );
+
+        // Import assigned_chords skips native button's stale Space
+        let link_rep = import_dcs_into_profile(
+            &mut prof,
+            &doc,
+            ImportMode::LinkExisting {
+                sync_keys_from_binds: true,
+            },
+        )
+        .unwrap();
+        assert!(link_rep
+            .unassigned_keyboard_actions
+            .iter()
+            .any(|(lbl, _)| lbl == "Master Caution Reset"));
+
+        // ImportToMode { overwrite: false } uses is_configured() even when keys is empty
+        let mut nat_only_prof = FullProfile::new("Native Empty Keys");
+        let np = nat_only_prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        np.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        let mut cell_no_keys = CommandCell {
+            button_id: "stick_trigger".into(),
+            name: "Native Fire".into(),
+            ..CommandCell::default()
+        };
+        cell_no_keys.set_actions_for_game("elite_dangerous", vec!["PrimaryFire".into()]);
+        np.set_cell(ModeSlot::M1, cell_no_keys);
+
+        let doc_with_kb_on_joy = DcsDiffLuaDocument::parse(
+            r#"local diff = {
+	["keyDiffs"] = {
+		["d84"] = {
+			["added"] = {
+				[1] = { ["key"] = "JOY_BTN1" },
+				[2] = { ["key"] = "Space" },
+			},
+			["name"] = "Fire",
+		},
+	},
+}
+return diff
+"#,
+        )
+        .unwrap();
+
+        let skip_rep = import_dcs_into_profile(
+            &mut nat_only_prof,
+            &doc_with_kb_on_joy,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(skip_rep.cells_skipped, 1);
+
+        // overwrite: true preserves other games' game_actions and switches binding mode to Keyboard
+        let ow_rep = import_dcs_into_profile(
+            &mut nat_only_prof,
+            &doc_with_kb_on_joy,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(ow_rep.cells_imported, 1);
+        let prog_after = nat_only_prof.programming.as_ref().unwrap();
+        assert!(!prog_after.is_native_button("stick_trigger"));
+        let updated = prog_after.get_cell(ModeSlot::M1, "stick_trigger").unwrap();
+        assert_eq!(
+            updated.actions_for_game("elite_dangerous"),
+            vec!["PrimaryFire"]
+        );
+        assert_eq!(updated.actions_for_game(DCS_GAME_SLUG), vec!["d84"]);
+        assert_eq!(updated.keys, vec!["Space"]);
     }
 }

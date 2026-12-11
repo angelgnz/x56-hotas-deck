@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 
 use x56_hid::DeviceKind;
 
-use crate::buttons::{catalog_for_device, CommandCell, ModeSlot};
+use crate::buttons::{catalog_for_device, BindingMode, CommandCell, ModeSlot};
 use crate::profile::FullProfile;
 
 use super::common::{
-    backup_file_if_exists, dedup_canonical_dirs, sanitize_file_stem, steam_common_game_dirs,
+    atomic_write_file, backup_file_if_exists, dedup_canonical_dirs, detect_x56_device_kind,
+    sanitize_file_stem, steam_common_game_dirs,
 };
 use super::elite::ImportMode;
 use super::{
@@ -39,26 +40,40 @@ const IL2_STEAM_FOLDER: &str = "IL-2 Sturmovik Battle of Stalingrad";
 
 /// Detecta carpetas `data/input` de IL-2 Sturmovik en Steam/Proton y Wine/Lutris.
 pub fn detect_il2_installations() -> Vec<GameInstallation> {
+    let env_dir = std::env::var("X56_IL2_DIR").ok();
+    let home = std::env::var("HOME").ok().map(PathBuf::from);
+    detect_il2_installations_from(
+        env_dir.as_deref(),
+        home.as_deref(),
+        &steam_common_game_dirs(IL2_STEAM_FOLDER),
+    )
+}
+
+fn detect_il2_installations_from(
+    x56_il2_dir: Option<&str>,
+    home: Option<&Path>,
+    steam_dirs: &[PathBuf],
+) -> Vec<GameInstallation> {
     let mut candidates: Vec<(PathBuf, String)> = Vec::new();
 
-    if let Ok(env_dir) = std::env::var("X56_IL2_DIR") {
+    if let Some(env_dir) = x56_il2_dir {
         let trimmed = env_dir.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
             let sub = p.join("data/input");
             if sub.is_dir() {
                 candidates.push((sub, "Custom".to_string()));
+            } else {
+                candidates.push((p, "Custom".to_string()));
             }
-            candidates.push((p, "Custom".to_string()));
         }
     }
 
-    for steam_dir in steam_common_game_dirs(IL2_STEAM_FOLDER) {
+    for steam_dir in steam_dirs {
         candidates.push((steam_dir.join("data/input"), "Steam / Proton".to_string()));
     }
 
-    if let Ok(home) = std::env::var("HOME") {
-        let h = PathBuf::from(home);
+    if let Some(h) = home {
         let wine_rels = [
             "Games/il2-sturmovik/drive_c/Program Files/1C Game Studios/IL-2 Sturmovik Great Battles/data/input",
             "Games/il2-sturmovik/drive_c/Program Files (x86)/1C Game Studios/IL-2 Sturmovik Great Battles/data/input",
@@ -80,25 +95,9 @@ pub fn detect_il2_installations() -> Vec<GameInstallation> {
     installations
 }
 
-fn detect_x56_kind_from_product(product: &str) -> Option<DeviceKind> {
-    let low = product.to_ascii_lowercase();
-    if low.contains("throttle") || low.contains("a2210738") || low.contains("a22106a3") {
-        Some(DeviceKind::Throttle)
-    } else if low.contains("x-56")
-        || low.contains("x56")
-        || low.contains("stick")
-        || low.contains("22210738")
-        || low.contains("222106a3")
-    {
-        Some(DeviceKind::Stick)
-    } else {
-        None
-    }
-}
-
-/// Parsea `devices.txt` de IL-2 Sturmovik para mapear índices `joy{N}` a Stick / Throttle.
-pub fn parse_il2_devices_txt(content: &str) -> BTreeMap<u8, DeviceKind> {
+fn parse_il2_devices_txt_detailed(content: &str) -> (BTreeMap<u8, DeviceKind>, usize) {
     let mut map = BTreeMap::new();
+    let mut parsed_entries = 0usize;
     for raw_line in content.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with("//") || line.starts_with('#') {
@@ -113,8 +112,8 @@ pub fn parse_il2_devices_txt(content: &str) -> BTreeMap<u8, DeviceKind> {
                 .parse::<u8>()
                 .ok();
             if let Some(idx) = parsed_idx {
-                let product = rest.rsplit(',').next().unwrap_or(rest);
-                if let Some(kind) = detect_x56_kind_from_product(product) {
+                parsed_entries += 1;
+                if let Some(kind) = detect_x56_device_kind(rest) {
                     map.insert(idx, kind);
                 }
             }
@@ -122,25 +121,38 @@ pub fn parse_il2_devices_txt(content: &str) -> BTreeMap<u8, DeviceKind> {
             let key = lhs.trim().to_ascii_lowercase();
             if let Some(idx_str) = key.strip_prefix("joy") {
                 if let Ok(idx) = idx_str.parse::<u8>() {
-                    if let Some(kind) = detect_x56_kind_from_product(rhs) {
+                    parsed_entries += 1;
+                    if let Some(kind) = detect_x56_device_kind(rhs) {
                         map.insert(idx, kind);
                     }
                 }
             }
         }
     }
-    map
+    (map, parsed_entries)
 }
 
-fn with_default_il2_device_map(mut parsed: BTreeMap<u8, DeviceKind>) -> BTreeMap<u8, DeviceKind> {
-    if parsed.is_empty() {
-        parsed.insert(0, DeviceKind::Stick);
-        parsed.insert(1, DeviceKind::Throttle);
+/// Parsea `devices.txt` de IL-2 Sturmovik para mapear índices `joy{N}` a Stick / Throttle.
+pub fn parse_il2_devices_txt(content: &str) -> BTreeMap<u8, DeviceKind> {
+    parse_il2_devices_txt_detailed(content).0
+}
+
+fn resolve_il2_device_map(devices_txt: Option<&str>) -> BTreeMap<u8, DeviceKind> {
+    let fallback = || {
+        let mut m = BTreeMap::new();
+        m.insert(0, DeviceKind::Stick);
+        m.insert(1, DeviceKind::Throttle);
+        m
+    };
+    let Some(content) = devices_txt else {
+        return fallback();
+    };
+    let (map, parsed_entries) = parse_il2_devices_txt_detailed(content);
+    if parsed_entries == 0 {
+        fallback()
     } else {
-        parsed.entry(0).or_insert(DeviceKind::Stick);
-        parsed.entry(1).or_insert(DeviceKind::Throttle);
+        map
     }
-    parsed
 }
 
 /// Inspecciona una carpeta `data/input` de IL-2 Sturmovik.
@@ -207,10 +219,15 @@ pub fn inspect_il2_dir(dir: &Path, runtime_tag: &str) -> Result<GameInstallation
     let devices_path = dir.join("devices.txt");
     if devices_path.is_file() {
         if let Ok(content) = fs::read_to_string(&devices_path) {
-            let dev_map = parse_il2_devices_txt(&content);
-            if dev_map.is_empty() {
+            let (dev_map, parsed_entries) = parse_il2_devices_txt_detailed(&content);
+            if parsed_entries == 0 {
                 warnings.push(
-                    "devices.txt found but no X56 Stick/Throttle detected; using joy0=Stick, joy1=Throttle fallback"
+                    "devices.txt found with no device entries; using joy0=Stick, joy1=Throttle fallback"
+                        .to_string(),
+                );
+            } else if dev_map.is_empty() {
+                warnings.push(
+                    "devices.txt found but no X56 Stick/Throttle detected; joystick button mapping disabled"
                         .to_string(),
                 );
             }
@@ -614,11 +631,7 @@ pub fn il2_joy_input_to_button_id(
     let dev_idx: u8 = rest[..us_idx].parse().ok()?;
     let suffix = &rest[us_idx + 1..];
 
-    let kind = device_map.get(&dev_idx).copied().or(match dev_idx {
-        0 => Some(DeviceKind::Stick),
-        1 => Some(DeviceKind::Throttle),
-        _ => None,
-    })?;
+    let kind = *device_map.get(&dev_idx)?;
 
     let target_index: u8 = if let Some(btn_str) = suffix.strip_prefix('b') {
         btn_str.parse().ok()?
@@ -637,6 +650,18 @@ pub fn il2_joy_input_to_button_id(
         .into_iter()
         .find(|d| d.index == target_index)
         .map(|d| d.id)
+}
+
+fn il2_alt_joy_button_ids(alt: &str, device_map: &BTreeMap<u8, DeviceKind>) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in alt.split('+') {
+        if let Some(btn_id) = il2_joy_input_to_button_id(part, device_map) {
+            if !out.contains(&btn_id) {
+                out.push(btn_id);
+            }
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -677,7 +702,14 @@ fn parse_il2_line(line: &str, line_index: usize) -> Option<Il2ActionEntry> {
         None => (line, None),
     };
     let trimmed = code_raw.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') {
+    if trimmed.is_empty()
+        || trimmed.starts_with('#')
+        || trimmed
+            .strip_prefix('&')
+            .unwrap_or(trimmed)
+            .to_ascii_lowercase()
+            .starts_with("actions=")
+    {
         return None;
     }
 
@@ -754,10 +786,9 @@ impl Il2ActionsDocument {
 
     pub fn parse_with_devices(text: &str, devices_txt: Option<&str>) -> Result<Self, GameError> {
         let actions = parse_il2_actions_map(text)?;
-        let parsed_devs = devices_txt.map(parse_il2_devices_txt).unwrap_or_default();
         Ok(Self {
             raw_text: text.to_string(),
-            device_map: with_default_il2_device_map(parsed_devs),
+            device_map: resolve_il2_device_map(devices_txt),
             actions,
         })
     }
@@ -821,8 +852,14 @@ impl Il2ActionsDocument {
         action_name: &str,
         chord: &Il2KeyChord,
     ) -> Result<(), GameError> {
+        let clean_name = action_name.trim().trim_start_matches('&').trim();
+        if clean_name.is_empty() {
+            return Err(GameError::InvalidInput(
+                "empty IL-2 Sturmovik action name".into(),
+            ));
+        }
         let chord_expr = chord.to_il2_expr();
-        if let Some(key) = self.resolve_action_key(action_name) {
+        if let Some(key) = self.resolve_action_key(clean_name) {
             if let Some(entry) = self.actions.get(&key).cloned() {
                 let mut new_alts = Vec::with_capacity(entry.alternatives.len() + 1);
                 let mut replaced = false;
@@ -850,12 +887,16 @@ impl Il2ActionsDocument {
             }
         }
 
-        let clean_name = action_name.trim().trim_start_matches('&');
+        let nl = if self.raw_text.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
         if !self.raw_text.is_empty() && !self.raw_text.ends_with('\n') {
-            self.raw_text.push('\n');
+            self.raw_text.push_str(nl);
         }
         self.raw_text.push_str(&format!(
-            "{clean_name}, {chord_expr}, 0| // Added by x56linux\n"
+            "{clean_name}, {chord_expr}, 0| // Added by x56linux{nl}"
         ));
         self.resync()
     }
@@ -876,8 +917,9 @@ impl Il2ActionsDocument {
         let mut new_alts = Vec::with_capacity(entry.alternatives.len());
         let mut removed = false;
         for alt in &entry.alternatives {
-            if il2_joy_input_to_button_id(alt, &self.device_map).as_deref()
-                == Some(target_button_id)
+            if il2_alt_joy_button_ids(alt, &self.device_map)
+                .iter()
+                .any(|id| id == target_button_id)
             {
                 removed = true;
             } else {
@@ -955,10 +997,32 @@ pub fn audit_profile_against_il2(
     let mut uinput_buttons: BTreeMap<String, Vec<ModeSlot>> = BTreeMap::new();
 
     if let Some(prog) = &profile.programming {
+        for button_id in prog.configured_native_buttons_for_game(IL2_GAME_SLUG) {
+            match prog.native_binding_actions_for_game(&button_id, IL2_GAME_SLUG) {
+                Ok(actions) => {
+                    if !report
+                        .native_hold_buttons
+                        .iter()
+                        .any(|h| h.button_id == button_id)
+                    {
+                        report
+                            .native_hold_buttons
+                            .push(NativeHoldInfo { button_id, actions });
+                    }
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    if !report.native_binding_errors.contains(&msg) {
+                        report.native_binding_errors.push(msg);
+                    }
+                }
+            }
+        }
+
         for mode in ModeSlot::ALL {
             let bindings = prog.bindings_for(mode);
             for (button_id, cell) in &bindings.cells {
-                if !cell.is_assigned() {
+                if prog.is_native_button(button_id) || !cell.is_assigned() {
                     continue;
                 }
                 report.total_cells_checked += 1;
@@ -1073,7 +1137,7 @@ pub fn audit_profile_against_il2(
     let mut joy_actions_by_btn: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (action_name, entry) in &doc.actions {
         for alt in &entry.alternatives {
-            if let Some(btn_id) = il2_joy_input_to_button_id(alt, &doc.device_map) {
+            for btn_id in il2_alt_joy_button_ids(alt, &doc.device_map) {
                 let list = joy_actions_by_btn.entry(btn_id).or_default();
                 if !list.contains(action_name) {
                     list.push(action_name.clone());
@@ -1089,6 +1153,16 @@ pub fn audit_profile_against_il2(
                 modes: modes.clone(),
                 actions,
             });
+        } else if let Some(existing) = report
+            .native_hold_buttons
+            .iter_mut()
+            .find(|h| h.button_id == button_id)
+        {
+            for action in actions {
+                if !existing.actions.contains(&action) {
+                    existing.actions.push(action);
+                }
+            }
         } else {
             report
                 .native_hold_buttons
@@ -1116,9 +1190,16 @@ pub fn import_il2_into_profile(
             sync_keys_from_binds,
         } => {
             for slot in ModeSlot::ALL {
+                let native_ids: HashSet<String> = prog
+                    .bindings_for(slot)
+                    .cells
+                    .keys()
+                    .filter(|id| prog.is_native_button(id))
+                    .cloned()
+                    .collect();
                 let bindings = prog.bindings_for_mut(slot);
-                for cell in bindings.cells.values_mut() {
-                    if !cell.is_assigned() || cell.is_sequence() {
+                for (button_id, cell) in bindings.cells.iter_mut() {
+                    if native_ids.contains(button_id) || !cell.is_assigned() || cell.is_sequence() {
                         continue;
                     }
                     let current_actions = cell.actions_for_game(IL2_GAME_SLUG);
@@ -1161,7 +1242,7 @@ pub fn import_il2_into_profile(
             let mut joy_to_actions: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (action_name, entry) in &doc.actions {
                 for alt in &entry.alternatives {
-                    if let Some(btn_id) = il2_joy_input_to_button_id(alt, &doc.device_map) {
+                    for btn_id in il2_alt_joy_button_ids(alt, &doc.device_map) {
                         let list = joy_to_actions.entry(btn_id).or_default();
                         if !list.contains(action_name) {
                             list.push(action_name.clone());
@@ -1170,7 +1251,7 @@ pub fn import_il2_into_profile(
                 }
             }
 
-            let target_bindings = prog.bindings_for_mut(target_mode);
+            let mut imported_keyboard_buttons: Vec<String> = Vec::new();
             for (button_id, actions) in joy_to_actions {
                 let mut found_chord: Option<Il2KeyChord> = None;
                 for act in &actions {
@@ -1190,12 +1271,17 @@ pub fn import_il2_into_profile(
                     continue;
                 };
 
-                let already_assigned = target_bindings
+                let already_configured = prog
+                    .bindings_for(target_mode)
                     .cells
                     .get(&button_id)
-                    .is_some_and(CommandCell::is_assigned);
-                if already_assigned && !overwrite {
+                    .is_some_and(CommandCell::is_configured);
+                if already_configured && !overwrite {
                     report.cells_skipped += 1;
+                    continue;
+                }
+                if prog.is_native_button(&button_id) && !overwrite {
+                    report.native_holds_preserved.push(button_id);
                     continue;
                 }
 
@@ -1203,17 +1289,25 @@ pub fn import_il2_into_profile(
                     .first()
                     .cloned()
                     .unwrap_or_else(|| button_id.clone());
-                let mut new_cell = CommandCell {
-                    button_id: button_id.clone(),
-                    name: display_name,
-                    keys: chord.to_x56_keys(),
-                    steps: Vec::new(),
-                    ed_actions: Vec::new(),
-                    game_actions: BTreeMap::new(),
-                };
+                let mut new_cell = prog
+                    .bindings_for(target_mode)
+                    .cells
+                    .get(&button_id)
+                    .cloned()
+                    .unwrap_or_default();
+                new_cell.button_id = button_id.clone();
+                new_cell.name = display_name;
+                new_cell.keys = chord.to_x56_keys();
+                new_cell.steps.clear();
                 new_cell.set_actions_for_game(IL2_GAME_SLUG, actions);
-                target_bindings.cells.insert(button_id, new_cell);
+                prog.bindings_for_mut(target_mode)
+                    .cells
+                    .insert(button_id.clone(), new_cell);
+                imported_keyboard_buttons.push(button_id);
                 report.cells_imported += 1;
+            }
+            for button_id in imported_keyboard_buttons {
+                prog.set_binding_mode(button_id, BindingMode::Keyboard);
             }
         }
     }
@@ -1224,9 +1318,9 @@ pub fn import_il2_into_profile(
 
     let assigned_chords: BTreeSet<Il2KeyChord> = ModeSlot::ALL
         .into_iter()
-        .flat_map(|m| prog.bindings_for(m).cells.values())
-        .filter(|c| c.is_assigned() && !c.is_sequence())
-        .filter_map(|c| Il2KeyChord::from_x56_keys(&c.keys).ok())
+        .flat_map(|m| prog.bindings_for(m).cells.iter())
+        .filter(|(id, c)| !prog.is_native_button(id) && c.is_assigned() && !c.is_sequence())
+        .filter_map(|(_, c)| Il2KeyChord::from_x56_keys(&c.keys).ok())
         .collect();
 
     for (action_name, entry) in &doc.actions {
@@ -1270,6 +1364,12 @@ pub fn export_profile_to_il2(
     if let Some(prog) = &profile.programming {
         for mode in ModeSlot::ALL {
             for (button_id, cell) in &prog.bindings_for(mode).cells {
+                if prog.is_native_button(button_id) {
+                    if cell.is_configured() && !report.native_buttons.contains(button_id) {
+                        report.native_buttons.push(button_id.clone());
+                    }
+                    continue;
+                }
                 if !cell.is_assigned() {
                     continue;
                 }
@@ -1301,7 +1401,7 @@ pub fn export_profile_to_il2(
         let mut to_strip: Vec<(String, String)> = Vec::new();
         for (action_name, entry) in &doc.actions {
             for alt in &entry.alternatives {
-                if let Some(btn_id) = il2_joy_input_to_button_id(alt, &doc.device_map) {
+                for btn_id in il2_alt_joy_button_ids(alt, &doc.device_map) {
                     if uinput_buttons.contains(&btn_id) {
                         to_strip.push((action_name.clone(), btn_id));
                     }
@@ -1336,10 +1436,7 @@ pub fn install_il2_to_dir(
         report.backup_path = backup_file_if_exists(&preset_path)?;
     }
 
-    fs::write(&preset_path, doc.to_actions_text()).map_err(|source| GameError::Io {
-        path: preset_path.clone(),
-        source,
-    })?;
+    atomic_write_file(&preset_path, doc.to_actions_text().as_bytes())?;
     report.output_path = Some(preset_path.clone());
 
     if opts.activate_preset {
@@ -1351,10 +1448,7 @@ pub fn install_il2_to_dir(
             if opts.create_backup {
                 report.preset_backup = backup_file_if_exists(&current_path)?;
             }
-            fs::write(&current_path, doc.to_actions_text()).map_err(|source| GameError::Io {
-                path: current_path,
-                source,
-            })?;
+            atomic_write_file(&current_path, doc.to_actions_text().as_bytes())?;
             report.preset_activated = true;
         }
     }
@@ -1443,10 +1537,10 @@ impl GameAdapter for Il2Adapter {
     ) -> Result<GameExportReport, GameError> {
         let template = Self::resolve_il2_doc(template_path)?;
         let (doc, mut report) = export_profile_to_il2(profile, &template, opts)?;
-        fs::write(output_path, doc.to_actions_text()).map_err(|source| GameError::Io {
-            path: output_path.to_path_buf(),
-            source,
-        })?;
+        if opts.create_backup {
+            report.backup_path = backup_file_if_exists(output_path)?;
+        }
+        atomic_write_file(output_path, doc.to_actions_text().as_bytes())?;
         report.output_path = Some(output_path.to_path_buf());
         Ok(report)
     }
@@ -1647,7 +1741,7 @@ mod tests {
         assert_eq!(exp_report.conflicts_stripped.len(), 2);
 
         let text = exported.to_actions_text();
-        assert!(text.contains("&gear_down, key_lcontrol+key_g, 0| // Landing gear"));
+        assert!(text.contains("gear_down, key_lcontrol+key_g, 0| // Landing gear"));
         assert!(text.contains("// Fire cannons"));
         assert!(text.contains("fire_cannons, joy0_b1, 0| // Fire cannons"));
 
@@ -1758,5 +1852,310 @@ mod tests {
             .is_some_and(|p| p.ends_with("current.actions")));
 
         let _ = fs::remove_dir_all(&input_dir);
+    }
+
+    #[test]
+    fn devices_txt_uses_guid_ignores_non_x56_and_skips_0_1_fallback() {
+        // Logitech VID/PIDs via GUID even if product string omits X56; generic "Stick"/"Throttle" ignored.
+        let devices = "\
+0,%22{11111111-0000-0000-0000-000000000000}%22,VKBsim%20Gladiator%20EVO%20Stick|
+1,%22{C22A046D-0000-0000-0000-504944564944}%22,Logitech%20HOTAS%20Unit|
+2,%22{C22B046D-0000-0000-0000-504944564944}%22,Logitech%20HOTAS%20Unit|
+";
+        let parsed = parse_il2_devices_txt(devices);
+        assert_eq!(parsed.get(&0), None);
+        assert_eq!(parsed.get(&1), Some(&DeviceKind::Throttle));
+        assert_eq!(parsed.get(&2), Some(&DeviceKind::Stick));
+
+        let doc = Il2ActionsDocument::parse_with_devices(
+            "fire_guns, joy0_b0/joy2_b0, 0|\n",
+            Some(devices),
+        )
+        .unwrap();
+        assert!(!doc.device_map.contains_key(&0));
+        assert_eq!(il2_joy_input_to_button_id("joy0_b0", &doc.device_map), None);
+        assert_eq!(
+            il2_joy_input_to_button_id("joy2_b0", &doc.device_map).as_deref(),
+            Some("stick_trigger")
+        );
+        assert_eq!(
+            il2_joy_input_to_button_id("joy1_b0", &doc.device_map).as_deref(),
+            Some("thr_btn_e")
+        );
+
+        // devices.txt with only non-X56 devices -> empty device_map, never fallback 0/1
+        let other_only = "\
+0,%22{AAAAAAAA-0000-0000-0000-000000000000}%22,Thrustmaster%20T16000M%20Stick|
+1,%22{BBBBBBBB-0000-0000-0000-000000000000}%22,Thrustmaster%20TWCS%20Throttle|
+";
+        let doc_other =
+            Il2ActionsDocument::parse_with_devices("fire_guns, joy0_b0, 0|\n", Some(other_only))
+                .unwrap();
+        assert!(doc_other.device_map.is_empty());
+        assert_eq!(
+            il2_joy_input_to_button_id("joy0_b0", &doc_other.device_map),
+            None
+        );
+
+        // Missing or empty devices.txt -> 0=Stick, 1=Throttle fallback applies
+        let doc_empty_devs =
+            Il2ActionsDocument::parse_with_devices("fire_guns, joy0_b0, 0|\n", Some("// empty\n"))
+                .unwrap();
+        assert_eq!(doc_empty_devs.device_map.get(&0), Some(&DeviceKind::Stick));
+        assert_eq!(
+            doc_empty_devs.device_map.get(&1),
+            Some(&DeviceKind::Throttle)
+        );
+    }
+
+    #[test]
+    fn header_skipped_modified_joy_audited_stripped_empty_name_rejected_and_crlf_preserved() {
+        let crlf_doc = "&actions=action,command,invert|\r\n\
+fire_guns, key_space/key_lshift+joy0_b0, 0| // Modified key+joy\r\n\
+special_fire, joy0_b5+joy0_b0, 0| // Joy chord\r\n";
+
+        let mut doc = Il2ActionsDocument::parse(crlf_doc).expect("parses CRLF doc");
+        assert!(!doc.actions.contains_key("actions=action"));
+        assert_eq!(doc.actions.len(), 2);
+
+        // Empty clean_name rejected
+        let g_chord = Il2KeyChord::from_x56_keys(&["G".into()]).unwrap();
+        assert!(matches!(
+            doc.set_action_keyboard_binding("", &g_chord),
+            Err(GameError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            doc.set_action_keyboard_binding("  &  ", &g_chord),
+            Err(GameError::InvalidInput(_))
+        ));
+
+        // Append new action preserves CRLF
+        doc.set_action_keyboard_binding("gear_down", &g_chord)
+            .unwrap();
+        assert!(doc
+            .to_actions_text()
+            .contains("gear_down, key_g, 0| // Added by x56linux\r\n"));
+
+        let mut prof = FullProfile::new("Modified Joy Test");
+        let prog = prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        prog.set_cell(
+            ModeSlot::M1,
+            CommandCell {
+                button_id: "stick_trigger".into(),
+                name: "Space".into(),
+                keys: vec!["Space".into()],
+                ..CommandCell::default()
+            },
+        );
+        prog.set_cell(
+            ModeSlot::M1,
+            CommandCell {
+                button_id: "stick_pinkie".into(),
+                name: "Pinkie".into(),
+                keys: vec!["P".into()],
+                ..CommandCell::default()
+            },
+        );
+
+        let audit = audit_profile_against_il2(&prof, &doc);
+        assert!(audit
+            .interface0_conflicts
+            .iter()
+            .any(|c| c.button_id == "stick_trigger"
+                && c.actions.contains(&"fire_guns".to_string())
+                && c.actions.contains(&"special_fire".to_string())));
+        assert!(audit
+            .interface0_conflicts
+            .iter()
+            .any(|c| c.button_id == "stick_pinkie"
+                && c.actions.contains(&"special_fire".to_string())));
+
+        let (exported, exp_rep) =
+            export_profile_to_il2(&prof, &doc, &GameExportOptions::default()).unwrap();
+        assert!(!exp_rep.conflicts_stripped.is_empty());
+        let out = exported.to_actions_text();
+        assert!(out.contains("fire_guns, key_space, 0| // Modified key+joy\r\n"));
+        assert!(out.contains("special_fire, , 0| // Joy chord\r\n"));
+        assert!(!out.contains("joy0_b0"));
+        assert!(!out.contains("joy0_b5"));
+    }
+
+    #[test]
+    fn x56_il2_dir_does_not_duplicate_when_data_input_exists() {
+        let dir = std::env::temp_dir().join(format!(
+            "x56_il2_dedup_{}_{}",
+            std::process::id(),
+            unix_timestamp_secs()
+        ));
+        let data_input = dir.join("data/input");
+        fs::create_dir_all(&data_input).unwrap();
+        fs::write(
+            data_input.join("current.actions"),
+            BUILTIN_IL2_TEMPLATE_ACTIONS,
+        )
+        .unwrap();
+
+        let found = detect_il2_installations_from(dir.to_str(), None, &[]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].config_dir, data_input);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_button_guards_audit_import_export_and_export_to_file_backup() {
+        let mut prof = FullProfile::new("Native Guard IL-2");
+        let prog = prof
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        prog.set_binding_mode("stick_trigger", BindingMode::Joystick);
+
+        let mut trig = CommandCell {
+            button_id: "stick_trigger".into(),
+            name: "Trigger".into(),
+            keys: vec!["Space".into()],
+            ..CommandCell::default()
+        };
+        trig.set_actions_for_game(IL2_GAME_SLUG, vec!["fire_guns".into()]);
+        trig.set_actions_for_game("elite_dangerous", vec!["PrimaryFire".into()]);
+        prog.set_cell(ModeSlot::M1, trig);
+
+        let doc = Il2ActionsDocument::builtin_template().unwrap();
+
+        // Audit skips native button from uinput/conflicts and reports native hold cleanly
+        let audit = audit_profile_against_il2(&prof, &doc);
+        assert!(audit.interface0_conflicts.is_empty());
+        assert!(audit.missing_keys.is_empty());
+        assert_eq!(audit.total_cells_checked, 0);
+        assert!(audit
+            .native_hold_buttons
+            .iter()
+            .any(|h| h.button_id == "stick_trigger"));
+        assert!(audit.is_clean());
+
+        // Export never strips native button's Interface 0 binding and skips keyboard rewrite
+        let (exported, exp_rep) =
+            export_profile_to_il2(&prof, &doc, &GameExportOptions::default()).unwrap();
+        assert!(exp_rep.conflicts_stripped.is_empty());
+        assert!(exported
+            .to_actions_text()
+            .contains("fire_guns, joy0_b0, 0| // Fire guns"));
+        assert!(exp_rep
+            .native_buttons
+            .contains(&"stick_trigger".to_string()));
+
+        // ImportToMode overwrite=false skips configured cell (using is_configured)
+        let doc_with_both =
+            Il2ActionsDocument::parse("fire_guns, key_space/joy0_b0, 0|\n").unwrap();
+        let mut prof_no_keys = FullProfile::new("Configured Without Keys");
+        let p2 = prof_no_keys
+            .programming
+            .get_or_insert_with(ProgrammingProfile::default);
+        p2.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        let mut c2 = CommandCell {
+            button_id: "stick_trigger".into(),
+            name: "ED Primary".into(),
+            ..CommandCell::default()
+        };
+        c2.set_actions_for_game("elite_dangerous", vec!["PrimaryFire".into()]);
+        p2.set_cell(ModeSlot::M1, c2);
+
+        let imp_keep = import_il2_into_profile(
+            &mut prof_no_keys,
+            &doc_with_both,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(imp_keep.cells_skipped, 1);
+        assert_eq!(imp_keep.cells_imported, 0);
+        assert!(prof_no_keys
+            .programming
+            .as_ref()
+            .unwrap()
+            .is_native_button("stick_trigger"));
+
+        // ImportToMode overwrite=true preserves other games' game_actions & updates binding mode
+        let imp_over = import_il2_into_profile(
+            &mut prof_no_keys,
+            &doc_with_both,
+            ImportMode::ImportToMode {
+                target_mode: ModeSlot::M1,
+                overwrite: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(imp_over.cells_imported, 1);
+        let p2_after = prof_no_keys.programming.as_ref().unwrap();
+        assert!(!p2_after.is_native_button("stick_trigger"));
+        let cell_after = p2_after.get_cell(ModeSlot::M1, "stick_trigger").unwrap();
+        assert_eq!(
+            cell_after.actions_for_game("elite_dangerous"),
+            vec!["PrimaryFire"]
+        );
+        assert_eq!(
+            cell_after.actions_for_game(IL2_GAME_SLUG),
+            vec!["fire_guns"]
+        );
+
+        // export_to_file respects opts.create_backup
+        let tmp = std::env::temp_dir().join(format!(
+            "x56_il2_export_bak_{}_{}",
+            std::process::id(),
+            unix_timestamp_secs()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let out_file = tmp.join("out.actions");
+        fs::write(&out_file, "old content").unwrap();
+
+        let adapter = Il2Adapter;
+        let rep_no_bak = adapter
+            .export_to_file(
+                &prof,
+                None,
+                &out_file,
+                &GameExportOptions {
+                    create_backup: false,
+                    ..GameExportOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(rep_no_bak.backup_path.is_none());
+
+        let rep_with_bak = adapter
+            .export_to_file(
+                &prof,
+                None,
+                &out_file,
+                &GameExportOptions {
+                    create_backup: true,
+                    ..GameExportOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(rep_with_bak
+            .backup_path
+            .as_ref()
+            .is_some_and(|p| p.is_file()));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn builtin_il2_template_has_header_and_normalized_keys() {
+        assert!(BUILTIN_IL2_TEMPLATE_ACTIONS.contains("&actions=action,command,invert|"));
+        assert!(!BUILTIN_IL2_TEMPLATE_ACTIONS.contains("&gear_down"));
+        assert!(!BUILTIN_IL2_TEMPLATE_ACTIONS.contains("&flaps_down"));
+        assert!(!BUILTIN_IL2_TEMPLATE_ACTIONS.contains("key_lctrl"));
+        let doc = Il2ActionsDocument::builtin_template().unwrap();
+        assert!(!doc.actions.contains_key("actions=action"));
+        assert!(doc.actions.contains_key("gear_down"));
+        assert!(doc.actions.contains_key("flaps_down"));
+        assert!(!doc.actions["gear_down"].has_ampersand);
+        assert!(!doc.actions["flaps_down"].has_ampersand);
     }
 }
