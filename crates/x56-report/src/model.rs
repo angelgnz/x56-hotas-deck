@@ -37,7 +37,6 @@ impl AssignmentKind {
 pub struct NativeAssignment {
     pub button_id: String,
     pub label: String,
-    pub section: String,
     pub node: Option<String>,
     pub actions: Vec<String>,
 }
@@ -100,16 +99,9 @@ pub fn build_report(
     let label_for = |id: &str| {
         descriptors
             .get(id)
-            .map(|d| d.label.to_string())
+            .map(|d| x56_core::strip_parentheticals(d.label))
             .unwrap_or_else(|| id.to_string())
     };
-    let section_for = |id: &str| {
-        descriptors
-            .get(id)
-            .map(|d| d.code_label.to_string())
-            .unwrap_or_default()
-    };
-
     // --- Asignaciones nativas globales (una sola vez) ---
     let mut native: Vec<NativeAssignment> = Vec::new();
     for button_id in programming.configured_native_buttons_for_game(slug) {
@@ -125,7 +117,6 @@ pub fn build_report(
             .unwrap_or_else(|_| collect_actions_across_modes(programming, &button_id, slug));
         native.push(NativeAssignment {
             label: label_for(&button_id),
-            section: section_for(&button_id),
             node: schematic::node_label_for(&button_id),
             actions,
             button_id,

@@ -314,6 +314,24 @@ pub fn all_button_descriptors() -> Vec<ButtonDescriptor> {
     v
 }
 
+/// Elimina de una etiqueta de botón los grupos entre paréntesis y normaliza espacios.
+///
+/// Ejemplos: `Botón A (Cabezal)` → `Botón A`; `HAT 1 (Witches) Arriba` → `HAT 1 Arriba`.
+pub fn strip_parentheticals(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut depth = 0usize;
+    for ch in label.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ')' => out.push(ch),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 // ---------------------------------------------------------------------------
 // Celdas y perfiles de programación
 // ---------------------------------------------------------------------------
@@ -2446,6 +2464,20 @@ keys = ["Space"]
             actions.iter().map(|a| a.to_string()).collect(),
         );
         cell
+    }
+
+    #[test]
+    fn strip_parentheticals_removes_parenthetical_groups() {
+        assert_eq!(super::strip_parentheticals("Botón A (Cabezal)"), "Botón A");
+        assert_eq!(
+            super::strip_parentheticals("HAT 1 (Witches) Arriba"),
+            "HAT 1 Arriba"
+        );
+        assert_eq!(super::strip_parentheticals("Control (A (B))"), "Control");
+        assert_eq!(
+            super::strip_parentheticals("Sin paréntesis"),
+            "Sin paréntesis"
+        );
     }
 
     #[test]

@@ -643,15 +643,11 @@ fn native_table_columns() -> Vec<Col> {
         Col { x: MARGIN, w: 40.0 },
         Col {
             x: MARGIN + 40.0,
-            w: 150.0,
+            w: 160.0,
         },
         Col {
-            x: MARGIN + 190.0,
-            w: 44.0,
-        },
-        Col {
-            x: MARGIN + 234.0,
-            w: 456.0,
+            x: MARGIN + 200.0,
+            w: 490.0,
         },
         Col {
             x: MARGIN + 690.0,
@@ -686,7 +682,6 @@ fn render_native_table(report: &AssignmentReport, l10n: &L10n, flow: &mut Flow) 
     let header = [
         l10n.col_node(),
         l10n.col_button(),
-        l10n.col_section(),
         l10n.col_actions(),
         l10n.col_type(),
     ];
@@ -697,8 +692,7 @@ fn render_native_table(report: &AssignmentReport, l10n: &L10n, flow: &mut Flow) 
         .map(|n| {
             vec![
                 n.node.clone().unwrap_or_else(|| "—".to_string()),
-                format!("{} ({})", n.button_id, n.label),
-                n.section.clone(),
+                format!("{} · {}", n.button_id, n.label),
                 if n.actions.is_empty() {
                     l10n.empty_output().to_string()
                 } else {
@@ -718,7 +712,6 @@ fn render_native_table(report: &AssignmentReport, l10n: &L10n, flow: &mut Flow) 
                 flow.y,
                 &cols,
                 &[
-                    String::new(),
                     String::new(),
                     String::new(),
                     l10n.empty_output().to_string(),

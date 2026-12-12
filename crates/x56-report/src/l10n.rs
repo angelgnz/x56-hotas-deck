@@ -77,10 +77,6 @@ impl L10n {
         self.tr("Tipo", "Type")
     }
 
-    pub fn col_section(&self) -> &'static str {
-        self.tr("Sec.", "Sec.")
-    }
-
     pub fn col_actions(&self) -> &'static str {
         self.tr("Acciones nativas", "Native actions")
     }
