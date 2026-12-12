@@ -497,6 +497,13 @@ prog-test-status-emitted = Emitido
 prog-test-status-simulated = Simulado
 prog-profile-synced = Perfil sincronizado y uinput listo
 
+# Exportación de Reporte Imprimible (PDF/PNG/SVG)
+prog-report-export = Exportar reporte
+prog-report-export-tooltip = Genera un reporte imprimible (PDF/PNG/SVG) de las asignaciones del perfil activo.
+report-dialog-title = Exportar reporte
+report-exported = Reporte exportado: { $count } archivo(s) — { $list }
+report-export-error = Error exportando reporte: { $err }
+
 # Etiquetas y Acciones de Referencia por Defecto
 prog-default-trigger = Disparo primario
 prog-default-btn-a = Fijar blanco

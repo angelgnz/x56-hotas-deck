@@ -77,6 +77,7 @@ pub struct ProgrammingTab {
     pub test_log: Vec<TriggeredCommandEvent>,
     pub status_message: Option<(String, bool)>,
     pub test_input_text: String,
+    pub report_export_requested: bool,
 
     pub search_query: String,
     pub filter_category: FilterCategory,
@@ -249,6 +250,7 @@ impl ProgrammingTab {
             test_log: Vec::new(),
             status_message: None,
             test_input_text: String::new(),
+            report_export_requested: false,
 
             search_query: String::new(),
             filter_category: FilterCategory::Todos,
@@ -885,6 +887,13 @@ impl ProgrammingTab {
 
                 // Global simulator selector and test loop trigger, anchored to the far right.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Exportación de reporte imprimible (PDF/PNG/SVG) del perfil activo.
+                    if theme::secondary_button(ui, &x56_core::t!("prog-report-export"))
+                        .on_hover_text(x56_core::t!("prog-report-export-tooltip"))
+                        .clicked()
+                    {
+                        self.report_export_requested = true;
+                    }
                     self.render_simulator_selector(ui, "prog_toolbar_sim_selector");
                     if theme::secondary_button(ui, &x56_core::t!("prog-test-loop")).clicked() {
                         self.show_test_window = true;

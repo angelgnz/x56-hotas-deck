@@ -498,6 +498,13 @@ prog-test-status-emitted = Emitted
 prog-test-status-simulated = Simulated
 prog-profile-synced = Profile synced and uinput ready
 
+# Printable Report Export (PDF/PNG/SVG)
+prog-report-export = Export report
+prog-report-export-tooltip = Generate a printable report (PDF/PNG/SVG) of the active profile assignments.
+report-dialog-title = Export report
+report-exported = Report exported: { $count } file(s) — { $list }
+report-export-error = Error exporting report: { $err }
+
 # Default Mapping Reference Labels & Actions
 prog-default-trigger = Primary fire
 prog-default-btn-a = Target lock

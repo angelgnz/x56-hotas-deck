@@ -1,0 +1,12 @@
+[package]
+name = "x56-report"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+x56-core = { path = "../x56-core" }
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts"] }
+printpdf = { version = "0.13", default-features = false }
+thiserror = "2"
