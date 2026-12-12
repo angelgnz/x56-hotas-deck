@@ -4,12 +4,13 @@ members = [
     "crates/x56-proto",
     "crates/x56-hid",
     "crates/x56-core",
+    "crates/x56-report",
     "crates/x56-cli",
     "crates/x56-gui",
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/angelgnz/x56-hotas-deck"

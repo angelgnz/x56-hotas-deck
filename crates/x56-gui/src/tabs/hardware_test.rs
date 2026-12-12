@@ -593,8 +593,7 @@ impl HardwareTestTab {
                                     );
                                     ui.label(
                                         RichText::new(x56_core::t!(
-                                            "prog-schematic-meta-group",
-                                            "group" => meta.group.as_str(),
+                                            "prog-schematic-meta-kind",
                                             "kind" => meta.kind.as_str()
                                         ))
                                         .color(COLOR_TEXT_MUTED)

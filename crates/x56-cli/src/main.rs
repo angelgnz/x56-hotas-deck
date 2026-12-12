@@ -14,6 +14,7 @@ use x56_core::{
     ModeSlot, NativeBindingError, ProfileManager, ProgrammingProfile, TargetDevice, X56Descriptor,
     X56Manager,
 };
+use x56_report::{ReportFormat, ReportLanguage, ReportOptions};
 
 #[derive(Parser)]
 #[command(
@@ -90,6 +91,9 @@ enum Commands {
         #[command(subcommand)]
         command: GameCommands,
     },
+
+    /// Exporta un reporte imprimible (PDF/PNG/SVG) de las asignaciones del perfil activo
+    Report(ReportArgs),
 }
 
 #[derive(Subcommand)]
@@ -449,6 +453,69 @@ impl From<CliModeSlot> for ModeSlot {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
+enum ReportFormatArg {
+    Pdf,
+    Png,
+    Svg,
+}
+
+impl From<ReportFormatArg> for ReportFormat {
+    fn from(f: ReportFormatArg) -> Self {
+        match f {
+            ReportFormatArg::Pdf => ReportFormat::Pdf,
+            ReportFormatArg::Png => ReportFormat::Png,
+            ReportFormatArg::Svg => ReportFormat::Svg,
+        }
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
+enum ReportLanguageArg {
+    Es,
+    En,
+}
+
+impl From<ReportLanguageArg> for ReportLanguage {
+    fn from(l: ReportLanguageArg) -> Self {
+        match l {
+            ReportLanguageArg::Es => ReportLanguage::Es,
+            ReportLanguageArg::En => ReportLanguage::En,
+        }
+    }
+}
+
+#[derive(Args)]
+struct ReportArgs {
+    /// Ruta del perfil .toml con las asignaciones
+    #[arg(short, long)]
+    profile: PathBuf,
+
+    /// Slug o alias del simulador (por defecto: target_game del perfil o elite)
+    #[arg(short, long)]
+    game: Option<String>,
+
+    /// Formato de salida: pdf, png o svg (por defecto: pdf)
+    #[arg(long, value_enum, default_value_t = ReportFormatArg::Pdf)]
+    format: ReportFormatArg,
+
+    /// Ruta del archivo de salida (para PNG/SVG multipágina se añade -pN al nombre)
+    #[arg(short, long)]
+    output: PathBuf,
+
+    /// Idioma del reporte: es o en (por defecto: es)
+    #[arg(long, value_enum, default_value_t = ReportLanguageArg::Es)]
+    language: ReportLanguageArg,
+
+    /// Modo único a incluir: m1, m2 o s1 (por defecto: todos)
+    #[arg(short, long, ignore_case = true)]
+    mode: Option<CliModeSlot>,
+
+    /// Salida en formato JSON con la lista de archivos generados
+    #[arg(long)]
+    json: bool,
+}
+
 #[derive(Args)]
 struct RgbArgs {
     /// Color a aplicar: formato hex (#ff8800 o ff8800) o nombre (red, green, blue, white, off, etc.)
@@ -781,6 +848,7 @@ fn main() -> ExitCode {
                 json,
             ),
         },
+        Commands::Report(args) => handle_report(args),
     }
 }
 
@@ -2824,6 +2892,71 @@ fn handle_game_export(
     }
 }
 
+/// Exporta el reporte de asignaciones del perfil en el formato indicado.
+fn handle_report(args: ReportArgs) -> ExitCode {
+    let profile = match FullProfile::load_from_file(&args.profile) {
+        Ok(p) => p,
+        Err(err) => {
+            return report_cli_error(
+                args.json,
+                &format!("Error cargando perfil {}: {err}", args.profile.display()),
+            );
+        }
+    };
+
+    let game = match args.game.as_deref() {
+        Some(slug) => match parse_game_id(slug) {
+            Ok(g) => g,
+            Err(err) => return report_cli_error(args.json, &format!("Error: {err}")),
+        },
+        None => profile
+            .target_game
+            .as_deref()
+            .and_then(GameId::from_slug)
+            .unwrap_or(GameId::EliteDangerous),
+    };
+
+    let opts = ReportOptions {
+        game,
+        language: args.language.into(),
+        mode: args.mode.map(Into::into),
+    };
+    let format: ReportFormat = args.format.into();
+
+    match x56_report::export_report(&profile, &opts, format, &args.output) {
+        Ok(report) => {
+            if args.json {
+                let files: Vec<String> = report
+                    .files
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect();
+                let payload = serde_json::json!({
+                    "format": match format {
+                        ReportFormat::Pdf => "pdf",
+                        ReportFormat::Png => "png",
+                        ReportFormat::Svg => "svg",
+                    },
+                    "pages": report.pages,
+                    "files": files,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload)
+                        .unwrap_or_else(|_| "{\"pages\":0,\"files\":[]}".to_string())
+                );
+            } else {
+                println!("Reporte exportado: {} página(s).", report.pages);
+                for file in &report.files {
+                    println!("  • {}", file.display());
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => report_cli_error(args.json, &format!("Error generando reporte: {err}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3619,5 +3752,151 @@ mod tests {
         assert_eq!(evdev_display(get("thr_sld")), "0x2d0");
         assert_eq!(evdev_display(get("stick_pov_up")), "ABS_HAT0Y");
         assert_eq!(evdev_display(get("stick_pov_left")), "ABS_HAT0X");
+    }
+
+    #[test]
+    fn parses_report_subcommands() {
+        assert!(Cli::try_parse_from(
+            ["x56", "report", "--profile", "p.toml", "--output", "r.pdf",]
+        )
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "report",
+            "--profile",
+            "p.toml",
+            "--game",
+            "elite",
+            "--format",
+            "png",
+            "--output",
+            "r.png",
+            "--json",
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "report",
+            "--profile",
+            "p.toml",
+            "--format",
+            "svg",
+            "--output",
+            "r.svg",
+            "--language",
+            "en",
+            "--mode",
+            "m2",
+        ])
+        .is_ok());
+        // `--format` inválido.
+        assert!(Cli::try_parse_from([
+            "x56",
+            "report",
+            "--profile",
+            "p.toml",
+            "--format",
+            "docx",
+            "--output",
+            "r",
+        ])
+        .is_err());
+        // Sin `--output`.
+        assert!(Cli::try_parse_from(["x56", "report", "--profile", "p.toml"]).is_err());
+    }
+
+    /// Perfil de prueba con un botón nativo y teclas por modo, para generación de reportes.
+    fn report_sample_profile() -> FullProfile {
+        let mut profile = FullProfile::new("Perfil CLI reporte");
+        profile.target_game = Some("elite_dangerous".to_string());
+        let mut prog = ProgrammingProfile::default();
+        prog.set_binding_mode("thr_sw_3", x56_core::BindingMode::Joystick);
+        let mut native = x56_core::CommandCell {
+            button_id: "thr_sw_3".to_string(),
+            name: "Tren de aterrizaje".to_string(),
+            ..Default::default()
+        };
+        native.set_actions_for_game("elite_dangerous", vec!["LandingGearToggle".to_string()]);
+        for mode in ModeSlot::ALL {
+            prog.set_cell(mode, native.clone());
+        }
+        prog.set_cell(
+            ModeSlot::M1,
+            x56_core::CommandCell {
+                button_id: "stick_trigger".to_string(),
+                name: "Disparo".to_string(),
+                keys: vec!["L".to_string()],
+                ..Default::default()
+            },
+        );
+        profile.programming = Some(prog);
+        profile
+    }
+
+    #[test]
+    fn report_generates_pdf_png_svg_in_temp_dir() {
+        let dir = unique_dry_run_dir();
+        let profile_path = dir.join("report_profile.toml");
+        report_sample_profile().save_to_file(&profile_path).unwrap();
+
+        let pdf_out = dir.join("reporte.pdf");
+        let pdf_args = ReportArgs {
+            profile: profile_path.clone(),
+            game: Some("elite".to_string()),
+            format: ReportFormatArg::Pdf,
+            output: pdf_out.clone(),
+            language: ReportLanguageArg::Es,
+            mode: None,
+            json: false,
+        };
+        assert_eq!(handle_report(pdf_args), ExitCode::SUCCESS);
+        let pdf = std::fs::read(&pdf_out).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+
+        let png_out = dir.join("reporte.png");
+        let png_args = ReportArgs {
+            profile: profile_path.clone(),
+            game: None,
+            format: ReportFormatArg::Png,
+            output: png_out.clone(),
+            language: ReportLanguageArg::Es,
+            mode: Some(CliModeSlot::M1),
+            json: false,
+        };
+        assert_eq!(handle_report(png_args), ExitCode::SUCCESS);
+        // Con un solo modo (m1) se generan 3 páginas: portada + nativos + M1.
+        let png = std::fs::read(dir.join("reporte-p1.png")).unwrap();
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+
+        let svg_out = dir.join("reporte.svg");
+        let svg_args = ReportArgs {
+            profile: profile_path.clone(),
+            game: None,
+            format: ReportFormatArg::Svg,
+            output: svg_out.clone(),
+            language: ReportLanguageArg::Es,
+            mode: None,
+            json: true,
+        };
+        assert_eq!(handle_report(svg_args), ExitCode::SUCCESS);
+        let svg = std::fs::read_to_string(dir.join("reporte-p1.svg")).unwrap();
+        assert!(svg.contains("Perfil CLI reporte"));
+        // La tabla de nativos (con LandingGearToggle) va en la página 2, tras la portada.
+        let native_svg = std::fs::read_to_string(dir.join("reporte-p2.svg")).unwrap();
+        assert!(native_svg.contains("LandingGearToggle"));
+
+        // Error: perfil inexistente.
+        let bad_args = ReportArgs {
+            profile: dir.join("missing.toml"),
+            game: None,
+            format: ReportFormatArg::Pdf,
+            output: dir.join("x.pdf"),
+            language: ReportLanguageArg::Es,
+            mode: None,
+            json: false,
+        };
+        assert_eq!(handle_report(bad_args), ExitCode::FAILURE);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

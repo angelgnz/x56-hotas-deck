@@ -77,6 +77,7 @@ pub struct ProgrammingTab {
     pub test_log: Vec<TriggeredCommandEvent>,
     pub status_message: Option<(String, bool)>,
     pub test_input_text: String,
+    pub report_export_requested: bool,
 
     pub search_query: String,
     pub filter_category: FilterCategory,
@@ -249,6 +250,7 @@ impl ProgrammingTab {
             test_log: Vec::new(),
             status_message: None,
             test_input_text: String::new(),
+            report_export_requested: false,
 
             search_query: String::new(),
             filter_category: FilterCategory::Todos,
@@ -885,6 +887,13 @@ impl ProgrammingTab {
 
                 // Global simulator selector and test loop trigger, anchored to the far right.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Exportación de reporte imprimible (PDF/PNG/SVG) del perfil activo.
+                    if theme::secondary_button(ui, &x56_core::t!("prog-report-export"))
+                        .on_hover_text(x56_core::t!("prog-report-export-tooltip"))
+                        .clicked()
+                    {
+                        self.report_export_requested = true;
+                    }
                     self.render_simulator_selector(ui, "prog_toolbar_sim_selector");
                     if theme::secondary_button(ui, &x56_core::t!("prog-test-loop")).clicked() {
                         self.show_test_window = true;
@@ -1178,8 +1187,7 @@ impl ProgrammingTab {
                                     );
                                     ui.label(
                                         RichText::new(x56_core::t!(
-                                            "prog-schematic-meta-group",
-                                            "group" => &meta.group,
+                                            "prog-schematic-meta-kind",
                                             "kind" => &meta.kind
                                         ))
                                         .color(COLOR_TEXT_MUTED)
@@ -3253,7 +3261,6 @@ impl ProgrammingTab {
                 ui.label(
                     RichText::new(x56_core::t!(
                         "prog-editor-title",
-                        "code" => btn.code_label,
                         "label" => &btn_label
                     ))
                     .color(COLOR_TEXT_PRIMARY)
@@ -4067,41 +4074,39 @@ fn native_badge(ui: &mut Ui, text: &str) {
 
 pub(crate) struct ControlMeta {
     pub(crate) kind: String,
-    pub(crate) group: String,
 }
 
 pub(crate) fn control_meta_for(id: &str) -> ControlMeta {
-    let (kind_key, group_key) = match id {
-        "stick_trigger" => ("prog-maptype-hold", "prog-group-weapons"),
-        "stick_btn_a" => ("prog-maptype-instant", "prog-group-targeting"),
-        "stick_btn_b" => ("prog-maptype-toggle-delay", "prog-group-systems"),
-        "stick_btn_c" => ("prog-maptype-instant", "prog-group-sensors"),
-        "stick_btn_d" => ("prog-maptype-toggle", "prog-group-flight"),
-        "stick_pinkie" => ("prog-maptype-hold", "prog-group-flight"),
+    let kind_key = match id {
+        "stick_trigger" => "prog-maptype-hold",
+        "stick_btn_a" => "prog-maptype-instant",
+        "stick_btn_b" => "prog-maptype-toggle-delay",
+        "stick_btn_c" => "prog-maptype-instant",
+        "stick_btn_d" => "prog-maptype-toggle",
+        "stick_pinkie" => "prog-maptype-hold",
         "stick_pov_up" | "stick_pov_right" | "stick_pov_down" | "stick_pov_left" => {
-            ("prog-maptype-analog-pov", "prog-group-view")
+            "prog-maptype-analog-pov"
         }
         "stick_h1_up" | "stick_h1_right" | "stick_h1_down" | "stick_h1_left" => {
-            ("prog-maptype-instant", "prog-group-radar")
+            "prog-maptype-instant"
         }
         "stick_h2_up" | "stick_h2_right" | "stick_h2_down" | "stick_h2_left" => {
-            ("prog-maptype-instant", "prog-group-power")
+            "prog-maptype-instant"
         }
-        "thr_sw_1" | "thr_sw_2" => ("prog-maptype-toggle-safe", "prog-group-flight"),
-        "thr_sld" => ("prog-maptype-positional", "prog-group-flight"),
-        "thr_btn_e" => ("prog-maptype-hold-spool", "prog-group-navigation"),
-        "thr_btn_h" => ("prog-maptype-toggle", "prog-group-mining"),
-        "thr_btn_i" => ("prog-maptype-toggle", "prog-group-systems"),
-        "thr_ministick_push" => ("prog-maptype-instant", "prog-group-strafe"),
-        "thr_rty_f_push" => ("prog-maptype-toggle", "prog-group-propulsion"),
-        "thr_rty_g_push" => ("prog-maptype-hold", "prog-group-mining"),
-        "thr_scroll_fwd" | "thr_scroll_bck" => ("prog-maptype-instant", "prog-group-propulsion"),
-        "thr_k1_up" | "thr_k1_down" => ("prog-maptype-toggle", "prog-group-flight"),
-        _ => ("prog-maptype-instant", "prog-group-general"),
+        "thr_sw_1" | "thr_sw_2" => "prog-maptype-toggle-safe",
+        "thr_sld" => "prog-maptype-positional",
+        "thr_btn_e" => "prog-maptype-hold-spool",
+        "thr_btn_h" => "prog-maptype-toggle",
+        "thr_btn_i" => "prog-maptype-toggle",
+        "thr_ministick_push" => "prog-maptype-instant",
+        "thr_rty_f_push" => "prog-maptype-toggle",
+        "thr_rty_g_push" => "prog-maptype-hold",
+        "thr_scroll_fwd" | "thr_scroll_bck" => "prog-maptype-instant",
+        "thr_k1_up" | "thr_k1_down" => "prog-maptype-toggle",
+        _ => "prog-maptype-instant",
     };
     ControlMeta {
         kind: x56_core::t!(kind_key),
-        group: x56_core::t!(group_key),
     }
 }
 
@@ -4159,8 +4164,10 @@ pub(crate) fn localized_node_name_by_id(id: &str, fallback: &str) -> String {
         "thr_sw_6" => Some("prog-label-sw6"),
         _ => None,
     };
-    key.map(|k| x56_core::t!(k))
-        .unwrap_or_else(|| fallback.to_string())
+    let raw = key
+        .map(|k| x56_core::t!(k))
+        .unwrap_or_else(|| fallback.to_string());
+    x56_core::strip_parentheticals(&raw)
 }
 
 /// Maps an egui key to a canonical Linux / uinput key name.

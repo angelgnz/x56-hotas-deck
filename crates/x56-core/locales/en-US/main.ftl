@@ -390,7 +390,7 @@ prog-schematic-throttle-title = X56 dual throttle input map
 prog-schematic-stick-badge = X56 Flight Stick · 16-bit Hall
 prog-schematic-default = Default: { $key } { $action }
 prog-schematic-meta-id = ID: { $id } · evdev: { $code }
-prog-schematic-meta-group = Group: { $group } · Type: { $kind }
+prog-schematic-meta-kind = Type: { $kind }
 prog-test-loop = Test loop
 prog-sync-hw-on = Sync HW: On
 prog-sync-hw-off = Sync HW: Off
@@ -459,7 +459,7 @@ prog-card-cleared-msg = Assignment cleared · { $label }
 prog-card-native-badge = JOY
 prog-card-native-fallback = Keyboard fallback: { $keys }
 prog-card-test-native = Native binding: test it inside Elite Dangerous.
-prog-editor-title = Editing: [{ $code }] { $label }
+prog-editor-title = Editing: { $label }
 prog-editor-capturing = Waiting for keyboard input...
 prog-editor-keys = Keys
 prog-editor-capture-hint = Press any physical key to capture
@@ -498,6 +498,13 @@ prog-test-status-emitted = Emitted
 prog-test-status-simulated = Simulated
 prog-profile-synced = Profile synced and uinput ready
 
+# Printable Report Export (PDF/PNG/SVG)
+prog-report-export = Export report
+prog-report-export-tooltip = Generate a printable report (PDF/PNG/SVG) of the active profile assignments.
+report-dialog-title = Export report
+report-exported = Report exported: { $count } file(s) — { $list }
+report-export-error = Error exporting report: { $err }
+
 # Default Mapping Reference Labels & Actions
 prog-default-trigger = Primary fire
 prog-default-btn-a = Target lock
@@ -530,19 +537,6 @@ prog-maptype-toggle-safe = Toggle (guarded)
 prog-maptype-analog-pov = Analog / POV
 prog-maptype-positional = Hold / Positional
 prog-maptype-hold-spool = Hold (spool)
-prog-group-weapons = Weapons
-prog-group-targeting = Targeting
-prog-group-systems = Systems
-prog-group-sensors = Sensors
-prog-group-flight = Flight
-prog-group-view = View
-prog-group-radar = Radar
-prog-group-power = Power
-prog-group-navigation = Navigation
-prog-group-mining = Mining
-prog-group-strafe = Strafe
-prog-group-propulsion = Propulsion
-prog-group-general = General
 
 # Schematic Control Names
 prog-label-pov-up = POV view up

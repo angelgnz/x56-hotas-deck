@@ -389,7 +389,7 @@ prog-schematic-throttle-title = Mapa de entradas · Acelerador X56
 prog-schematic-stick-badge = Palanca X56 · Hall 16-bit
 prog-schematic-default = Sugerencia: { $key } { $action }
 prog-schematic-meta-id = ID: { $id } · evdev: { $code }
-prog-schematic-meta-group = Grupo: { $group } · Tipo: { $kind }
+prog-schematic-meta-kind = Tipo: { $kind }
 prog-test-loop = Bucle de prueba
 prog-sync-hw-on = Sincronizar HW: Sí
 prog-sync-hw-off = Sincronizar HW: No
@@ -458,7 +458,7 @@ prog-card-cleared-msg = Asignación eliminada · { $label }
 prog-card-native-badge = JOY
 prog-card-native-fallback = Teclado (respaldo): { $keys }
 prog-card-test-native = Binding nativo: pruébalo dentro de Elite Dangerous.
-prog-editor-title = Editando: [{ $code }] { $label }
+prog-editor-title = Editando: { $label }
 prog-editor-capturing = Esperando pulsación de teclado...
 prog-editor-keys = Teclas
 prog-editor-capture-hint = Presiona cualquier tecla física para capturar
@@ -497,6 +497,13 @@ prog-test-status-emitted = Emitido
 prog-test-status-simulated = Simulado
 prog-profile-synced = Perfil sincronizado y uinput listo
 
+# Exportación de Reporte Imprimible (PDF/PNG/SVG)
+prog-report-export = Exportar reporte
+prog-report-export-tooltip = Genera un reporte imprimible (PDF/PNG/SVG) de las asignaciones del perfil activo.
+report-dialog-title = Exportar reporte
+report-exported = Reporte exportado: { $count } archivo(s) — { $list }
+report-export-error = Error exportando reporte: { $err }
+
 # Etiquetas y Acciones de Referencia por Defecto
 prog-default-trigger = Disparo primario
 prog-default-btn-a = Fijar blanco
@@ -529,19 +536,6 @@ prog-maptype-toggle-safe = Toggle (protegido)
 prog-maptype-analog-pov = Analógico / POV
 prog-maptype-positional = Mantener / Posicional
 prog-maptype-hold-spool = Mantener (carga)
-prog-group-weapons = Armas
-prog-group-targeting = Blancos
-prog-group-systems = Sistemas
-prog-group-sensors = Sensores
-prog-group-flight = Vuelo
-prog-group-view = Vista
-prog-group-radar = Radar
-prog-group-power = Energía
-prog-group-navigation = Navegación
-prog-group-mining = Minería
-prog-group-strafe = Strafe
-prog-group-propulsion = Propulsión
-prog-group-general = General
 
 # Nombres de Controles Esquemáticos
 prog-label-pov-up = POV vista arriba

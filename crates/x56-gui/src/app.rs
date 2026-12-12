@@ -13,6 +13,7 @@ use x56_core::{
     ButtonMonitor, CheckStatus, DeviceKind, DeviceProfile, FullProfile, GameId, ModeSlot,
     ProfileManager, ProgrammingProfile, SessionConfig, TargetDevice, X56Device,
 };
+use x56_report::{ReportFormat, ReportLanguage, ReportOptions};
 
 use crate::curve_math::LiveInputPoller;
 use crate::icons;
@@ -83,6 +84,9 @@ pub struct X56App {
     // Canal asíncrono para explorador de archivos nativo (rfd)
     pub file_dialog_rx: Option<std::sync::mpsc::Receiver<(ProfileDialogMode, Option<PathBuf>)>>,
 
+    // Canal asíncrono para el diálogo de exportación de reporte (rfd)
+    pub report_dialog_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+
     // Bandeja del sistema (Tray) y ejecución en segundo plano al cerrar
     pub minimize_to_tray_on_close: bool,
     pub window_visible_state: bool,
@@ -126,6 +130,7 @@ impl Default for X56App {
             top_banner_message: None,
             sidebar_collapsed: false,
             file_dialog_rx: None,
+            report_dialog_rx: None,
             minimize_to_tray_on_close: session.minimize_to_tray_on_close,
             window_visible_state: true,
             tray_handle: None,
@@ -523,6 +528,108 @@ impl X56App {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 // El explorador de archivos sigue abierto por el usuario; la UI continúa a 30+ FPS
+            }
+        }
+    }
+
+    /// Lanza un diálogo de guardado nativo para elegir el destino del reporte (PDF/PNG/SVG).
+    pub fn spawn_report_dialog(&mut self) {
+        if self.report_dialog_rx.is_some() {
+            return; // Ya hay un diálogo de reporte en curso
+        }
+
+        let start_dir = std::env::current_dir()
+            .ok()
+            .map(|d| d.join("examples"))
+            .filter(|p| p.exists())
+            .or_else(|| std::env::current_dir().ok());
+
+        let default_name = format!("{}_reporte", self.active_profile_name.to_lowercase());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.report_dialog_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter("PDF", &["pdf"])
+                .add_filter("PNG", &["png"])
+                .add_filter("SVG", &["svg"])
+                .set_title(t!("report-dialog-title"))
+                .set_file_name(&default_name);
+
+            if let Some(dir) = start_dir {
+                dialog = dialog.set_directory(dir);
+            }
+
+            let result = dialog.save_file();
+            let _ = tx.send(result);
+        });
+    }
+
+    /// Procesa de forma no bloqueante el resultado del diálogo de exportación de reporte.
+    pub fn poll_report_dialog(&mut self) {
+        let Some(rx) = self.report_dialog_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Some(path)) => {
+                self.report_dialog_rx = None;
+                self.do_report_export(&path);
+            }
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.report_dialog_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                // El diálogo sigue abierto.
+            }
+        }
+    }
+
+    /// Ejecuta la exportación del reporte del perfil completo activo.
+    fn do_report_export(&mut self, path: &Path) {
+        let profile = self.build_current_full_profile();
+        let game = self
+            .active_target_game
+            .as_deref()
+            .and_then(GameId::from_slug)
+            .unwrap_or(self.programming_tab.active_game);
+        let language = match i18n::current_language() {
+            Language::EsEs => ReportLanguage::Es,
+            Language::EnUs => ReportLanguage::En,
+        };
+        let format = match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("png") => ReportFormat::Png,
+            Some("svg") => ReportFormat::Svg,
+            _ => ReportFormat::Pdf,
+        };
+        let opts = ReportOptions {
+            game,
+            language,
+            mode: None,
+        };
+        match x56_report::export_report(&profile, &opts, format, path) {
+            Ok(out) => {
+                let count = out.files.len().to_string();
+                let list = out
+                    .files
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.top_banner_message = Some((
+                    t!("report-exported", "count" => &count, "list" => &list),
+                    false,
+                ));
+            }
+            Err(err) => {
+                let err_str = err.to_string();
+                self.top_banner_message =
+                    Some((t!("report-export-error", "err" => &err_str), true));
             }
         }
     }
@@ -1577,6 +1684,7 @@ impl eframe::App for X56App {
         self.poll_tray_commands(ui.ctx());
         self.refresh_hardware_status();
         self.poll_file_dialog();
+        self.poll_report_dialog();
         let bg_actions = self.simulators_tab.poll_background(ui.ctx());
         for act in bg_actions {
             self.handle_simulators_action(ui.ctx(), act);
@@ -1714,6 +1822,18 @@ impl eframe::App for X56App {
                     if self.programming_tab.take_profile_mutated() {
                         self.simulators_tab.invalidate_audit_cache();
                         self.profile_dirty = true;
+                    }
+                    if self.programming_tab.report_export_requested {
+                        self.programming_tab.report_export_requested = false;
+                        let profile = self.build_current_full_profile();
+                        if profile.programming.is_none() {
+                            self.top_banner_message = Some((
+                                "El perfil no tiene asignaciones ([programming]).".to_string(),
+                                true,
+                            ));
+                        } else {
+                            self.spawn_report_dialog();
+                        }
                     }
                 }
                 ActiveSubsystem::RgbCalibrate => self.render_rgb_calibrate_subsystem(ui),
