@@ -63,16 +63,19 @@ pub fn render(report: &AssignmentReport) -> Vec<ReportPage> {
     }
 
     // Notas al pie de la última página.
-    flow.ensure(30.0);
-    let notes_y = flow.y;
-    flow.push(&notes_block(report, notes_y), 30.0);
+    let notes_h = notes_block_height(report);
+    if notes_h > 0.0 {
+        flow.ensure(notes_h);
+        let notes_y = flow.y;
+        flow.push(&notes_block(report, notes_y), notes_h);
+    }
 
     let total = flow.pages.len();
     flow.pages
         .into_iter()
         .enumerate()
         .map(|(i, body)| ReportPage {
-            svg: wrap_svg(&report.profile_name, &l10n, i + 1, total, &body),
+            svg: wrap_svg(&report.profile_name, i + 1, total, &body),
         })
         .collect()
 }
@@ -194,27 +197,108 @@ fn svg_line(x1: f32, y1: f32, x2: f32, y2: f32, stroke: &str, w: f32) -> String 
     )
 }
 
-fn wrap_svg(profile_name: &str, l10n: &L10n, page: usize, total: usize, body: &str) -> String {
-    let footer = format!(
-        "{} · {} {}/{}",
-        xml_escape(profile_name),
-        l10n.footer_page(),
-        page,
-        total
-    );
-    let footer_svg = svg_text(
+fn estimate_text_width(text: &str, font_size: f32) -> f32 {
+    let raw: f32 = text
+        .chars()
+        .map(|ch| match ch {
+            'i' | 'í' | 'l' | 't' | 'r' | 'f' | 'j' | 'I' | '.' | ',' | ':' | ';' | '!' | '|'
+            | '/' | '(' | ')' | '[' | ']' | '\'' | ' ' | '-' => 0.38 * font_size,
+            'm' | 'w' | 'M' | 'W' => 0.85 * font_size,
+            c if c.is_uppercase() => 0.72 * font_size,
+            '0'..='9' => 0.63 * font_size,
+            _ => 0.60 * font_size,
+        })
+        .sum();
+    raw * 1.06
+}
+
+fn wrap_svg(profile_name: &str, page: usize, total: usize, body: &str) -> String {
+    let border_inset = 14.0;
+    let border_y = PAGE_H - border_inset;
+    let border_right = PAGE_W - border_inset;
+    let font_size = 9.0;
+    let footer_y = border_y + 3.1;
+    let mask_h = 13.0;
+    let mask_y = border_y - mask_h / 2.0;
+
+    // Contador de página (X/Y) en la esquina inferior derecha sobre el borde.
+    let page_text = format!("{page}/{total}");
+    let page_mask_w = estimate_text_width(&page_text, font_size) + 12.0;
+    let page_mask_right = border_right - 18.0;
+    let page_mask_x = page_mask_right - page_mask_w;
+    let page_cx = page_mask_x + page_mask_w / 2.0;
+
+    // Nombre del perfil centrado sobre el borde inferior sin solaparse con el contador.
+    let max_half = ((PAGE_W / 2.0) - 32.0).min(page_mask_x - 16.0 - PAGE_W / 2.0);
+    let max_title_w = (max_half * 2.0 - 16.0).max(40.0);
+    let mut title_text = profile_name.to_string();
+    if estimate_text_width(&title_text, font_size) > max_title_w {
+        let mut keep = title_text.chars().count();
+        while keep > 1 {
+            keep -= 1;
+            let candidate = truncate_chars_with_ellipsis(profile_name, keep);
+            if estimate_text_width(&candidate, font_size) <= max_title_w {
+                title_text = candidate;
+                break;
+            }
+        }
+    }
+    let title_mask_w = (estimate_text_width(&title_text, font_size) + 16.0).min(max_half * 2.0);
+    let title_mask_x = PAGE_W / 2.0 - title_mask_w / 2.0;
+
+    let mut footer_svg = String::new();
+    footer_svg.push_str(&svg_rect(
+        title_mask_x,
+        mask_y,
+        title_mask_w,
+        mask_h,
+        "#ffffff",
+        "none",
+        0.0,
+        0.0,
+    ));
+    footer_svg.push_str(&svg_text(
         PAGE_W / 2.0,
-        PAGE_H - 12.0,
-        9.0,
+        footer_y,
+        font_size,
         COLOR_MUTED,
         "normal",
         "middle",
-        &footer,
-    );
+        &title_text,
+    ));
+    footer_svg.push_str(&svg_rect(
+        page_mask_x,
+        mask_y,
+        page_mask_w,
+        mask_h,
+        "#ffffff",
+        "none",
+        0.0,
+        0.0,
+    ));
+    footer_svg.push_str(&svg_text(
+        page_cx,
+        footer_y,
+        font_size,
+        COLOR_MUTED,
+        "normal",
+        "middle",
+        &page_text,
+    ));
+
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{PAGE_W}\" height=\"{PAGE_H}\" viewBox=\"0 0 {PAGE_W} {PAGE_H}\" font-family=\"{FONT_FAMILY}\">\n{background}{border}\n{body}\n{footer_svg}\n</svg>\n",
         background = svg_rect(0.0, 0.0, PAGE_W, PAGE_H, "#ffffff", "none", 0.0, 0.0),
-        border = svg_rect(14.0, 14.0, PAGE_W - 28.0, PAGE_H - 28.0, "none", COLOR_NAVY, 1.2, 0.0),
+        border = svg_rect(
+            border_inset,
+            border_inset,
+            PAGE_W - 2.0 * border_inset,
+            PAGE_H - 2.0 * border_inset,
+            "none",
+            COLOR_NAVY,
+            1.2,
+            0.0,
+        ),
     )
 }
 
@@ -285,6 +369,13 @@ impl CoverKind {
             Self::Macro => COLOR_MACRO,
             Self::Key => COLOR_KEY,
             Self::Empty => COLOR_EMPTY,
+        }
+    }
+
+    fn text_fill(self) -> &'static str {
+        match self {
+            Self::Key | Self::Macro => "#ffffff",
+            Self::Joy | Self::Empty => COLOR_NAVY,
         }
     }
 }
@@ -359,14 +450,36 @@ fn draw_device_diagram(
 
     let nodes = schematic::nodes_for(device);
     let labels = schematic::node_label_map();
+    let clusters = schematic::directional_clusters_for(device);
     // Escala homóloga a la GUI (ancho de diseño 1180).
     let scale = w / 1180.0;
     let draw_top = y + 26.0;
     let draw_h = h - 34.0;
 
+    let positions: std::collections::HashMap<&'static str, (f32, f32)> = nodes
+        .iter()
+        .map(|n| (n.id, (x + n.norm_x * w, draw_top + n.norm_y * draw_h)))
+        .collect();
+
+    // 1. Capa inferior: crucetas tenues conectando las 4 direcciones de cada HAT/POV.
+    for cluster in clusters {
+        if let (Some(&up), Some(&right), Some(&down), Some(&left)) = (
+            positions.get(cluster.node_ids[0]),
+            positions.get(cluster.node_ids[1]),
+            positions.get(cluster.node_ids[2]),
+            positions.get(cluster.node_ids[3]),
+        ) {
+            s.push_str(&svg_line(up.0, up.1, down.0, down.1, "#b8c4d9", 0.9));
+            s.push_str(&svg_line(left.0, left.1, right.0, right.1, "#b8c4d9", 0.9));
+        }
+    }
+
+    // 2. Capa media: nodos y etiquetas (solo número dentro en los grupos direccionales).
     for node in &nodes {
-        let cx = x + node.norm_x * w;
-        let cy = draw_top + node.norm_y * draw_h;
+        let (cx, cy) = positions
+            .get(node.id)
+            .copied()
+            .unwrap_or((x + node.norm_x * w, draw_top + node.norm_y * draw_h));
         let kind = cover_kind(report, node.id);
         let fill = kind.fill();
         let label = labels.get(node.id).map(String::as_str).unwrap_or("");
@@ -385,6 +498,24 @@ fn draw_device_diagram(
                 2.0,
             ));
             s.push_str(&node_label(cx, cy + 4.0, 7.0, label));
+        } else if let Some(prefix) = cluster_prefix_for(clusters, node.id) {
+            let r = (node.radius * scale).clamp(6.0, 18.0);
+            s.push_str(&svg_circle(cx, cy, r, fill, COLOR_NAVY, 1.0));
+            let num = label.strip_prefix(prefix).unwrap_or(label);
+            let (font_size, dy) = if num.len() > 1 {
+                (5.8, 2.1)
+            } else {
+                (6.5, 2.3)
+            };
+            s.push_str(&svg_text(
+                cx,
+                cy + dy,
+                font_size,
+                kind.text_fill(),
+                "bold",
+                "middle",
+                num,
+            ));
         } else {
             let r = (node.radius * scale).clamp(6.0, 18.0);
             s.push_str(&svg_circle(cx, cy, r, fill, COLOR_NAVY, 1.0));
@@ -395,7 +526,39 @@ fn draw_device_diagram(
             }
         }
     }
+
+    // 3. Capa superior: letra identificadora (S / T) centrada en cada cruceta.
+    for cluster in clusters {
+        if let (Some(&up), Some(&right), Some(&down), Some(&left)) = (
+            positions.get(cluster.node_ids[0]),
+            positions.get(cluster.node_ids[1]),
+            positions.get(cluster.node_ids[2]),
+            positions.get(cluster.node_ids[3]),
+        ) {
+            let center_x = (up.0 + right.0 + down.0 + left.0) / 4.0;
+            let center_y = (up.1 + right.1 + down.1 + left.1) / 4.0;
+            s.push_str(&svg_text_halo(
+                center_x,
+                center_y + 2.3,
+                6.5,
+                COLOR_NAVY,
+                "bold",
+                "middle",
+                cluster.prefix,
+            ));
+        }
+    }
     s
+}
+
+fn cluster_prefix_for(
+    clusters: &[schematic::DirectionalCluster],
+    id: &str,
+) -> Option<&'static str> {
+    clusters
+        .iter()
+        .find(|c| c.node_ids.contains(&id))
+        .map(|c| c.prefix)
 }
 
 /// Etiqueta numerada con halo blanco para legibilidad sobre rellenos de color.
@@ -457,9 +620,36 @@ fn legend_block(l10n: &L10n, y: f32) -> String {
 // Tablas
 // ---------------------------------------------------------------------------
 
+const CELL_PAD_X: f32 = 5.0;
+const ROW_SINGLE_H: f32 = 18.0;
+const ROW_DOUBLE_H: f32 = 28.0;
+const ROW_LINE_STEP: f32 = 10.0;
+const TABLE_CHAR_W: f32 = 5.2;
+
 struct Col {
     x: f32,
     w: f32,
+}
+
+struct PreparedRow {
+    cells: Vec<Vec<String>>,
+    height: f32,
+}
+
+fn prepare_row(columns: &[Col], row: &[String], char_w: f32) -> PreparedRow {
+    let mut cells = Vec::with_capacity(columns.len());
+    let mut max_lines = 1usize;
+    for (col, cell) in columns.iter().zip(row.iter()) {
+        let wrapped = wrap_cell(cell, col.w, char_w);
+        max_lines = max_lines.max(wrapped.len());
+        cells.push(wrapped);
+    }
+    let height = if max_lines >= 2 {
+        ROW_DOUBLE_H
+    } else {
+        ROW_SINGLE_H
+    };
+    PreparedRow { cells, height }
 }
 
 fn render_table(
@@ -471,29 +661,37 @@ fn render_table(
     rows: &[Vec<String>],
     char_w: f32,
 ) {
-    let row_h = 18.0;
     let header_h = 20.0;
+    let prepared: Vec<PreparedRow> = rows
+        .iter()
+        .map(|row| prepare_row(columns, row, char_w))
+        .collect();
+    let first_row_h = prepared.first().map(|r| r.height).unwrap_or(ROW_SINGLE_H);
 
-    // Evita títulos huérfanos: asegura espacio para título + cabecera + 1 fila.
-    flow.ensure(header_h + header_h + row_h);
+    // Evita títulos huérfanos: asegura espacio para título + cabecera + 1ª fila.
+    flow.ensure(header_h + header_h + first_row_h);
     flow.push(&table_title(flow.y, title, title_rgb), header_h);
 
-    let mut remaining = rows.to_vec();
+    let page_bottom = PAGE_H - MARGIN - 20.0;
+    let mut idx = 0usize;
     let mut first = true;
-    while !remaining.is_empty() {
+    while idx < prepared.len() {
         if !first {
             flow.new_page();
         }
         first = false;
         flow.push(&table_header_row(flow.y, columns, header, char_w), header_h);
 
-        // Filas que caben en esta página (con margen de seguridad de 20 pt).
-        let avail = (PAGE_H - MARGIN - 20.0) - flow.y;
-        let count = (avail / row_h).floor().max(1.0) as usize;
-        let page_rows: Vec<Vec<String>> = remaining.drain(..count.min(remaining.len())).collect();
-        for row in &page_rows {
+        let mut placed_any = false;
+        while idx < prepared.len() {
+            let row = &prepared[idx];
+            if placed_any && flow.y + row.height > page_bottom {
+                break;
+            }
             let ry = flow.y;
-            flow.push(&table_data_row(ry, columns, row, char_w), row_h);
+            flow.push(&table_data_row_prepared(ry, columns, row), row.height);
+            idx += 1;
+            placed_any = true;
         }
     }
 }
@@ -565,7 +763,12 @@ fn table_header_row(y: f32, columns: &[Col], header: &[&str], char_w: f32) -> St
 }
 
 fn table_data_row(y: f32, columns: &[Col], row: &[String], char_w: f32) -> String {
-    let h = 18.0;
+    let prepared = prepare_row(columns, row, char_w);
+    table_data_row_prepared(y, columns, &prepared)
+}
+
+fn table_data_row_prepared(y: f32, columns: &[Col], row: &PreparedRow) -> String {
+    let h = row.height;
     let mut s = String::new();
     // Línea de separación sutil.
     s.push_str(&svg_line(
@@ -576,14 +779,16 @@ fn table_data_row(y: f32, columns: &[Col], row: &[String], char_w: f32) -> Strin
         "#c9c9c9",
         0.6,
     ));
-    for (col, cell) in columns.iter().zip(row.iter()) {
-        // Ajusta el texto a la celda con wrap simple de hasta 2 líneas.
-        let lines = wrap_cell(cell, col.w, char_w);
+    let base_y = if h <= ROW_SINGLE_H {
+        y + 12.0
+    } else {
+        y + 11.5
+    };
+    for (col, lines) in columns.iter().zip(row.cells.iter()) {
         let first = lines.first().map(String::as_str).unwrap_or("");
         let second = lines.get(1).map(String::as_str).unwrap_or("");
-        let base_y = y + 11.0;
         s.push_str(&svg_text(
-            col.x + 5.0,
+            col.x + CELL_PAD_X,
             base_y,
             8.5,
             COLOR_TEXT,
@@ -593,8 +798,8 @@ fn table_data_row(y: f32, columns: &[Col], row: &[String], char_w: f32) -> Strin
         ));
         if !second.is_empty() {
             s.push_str(&svg_text(
-                col.x + 5.0,
-                base_y + 8.0,
+                col.x + CELL_PAD_X,
+                base_y + ROW_LINE_STEP,
                 8.5,
                 COLOR_MUTED,
                 "normal",
@@ -606,16 +811,39 @@ fn table_data_row(y: f32, columns: &[Col], row: &[String], char_w: f32) -> Strin
     s
 }
 
-/// Ajusta un texto a una celda: recorta al ancho y admite como máximo 2 líneas.
+fn truncate_chars_with_ellipsis(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let mut out: String = text.chars().take(keep).collect();
+    out.push('…');
+    out
+}
+
+/// Ajusta un texto a una celda: recorta al ancho útil y admite como máximo 2 líneas con `…`.
 fn wrap_cell(text: &str, width: f32, char_w: f32) -> Vec<String> {
-    let max_chars = (width / char_w).floor().max(8.0) as usize;
+    let usable_w = (width - 2.0 * CELL_PAD_X).max(20.0);
+    let max_chars = (usable_w / char_w).floor().max(6.0) as usize;
     let mut lines = wrap_text(text, max_chars);
-    if lines.len() > 2 {
+    let overflowed = lines.len() > 2;
+    if overflowed {
         lines.truncate(2);
+    }
+    for line in &mut lines {
+        if line.chars().count() > max_chars {
+            *line = truncate_chars_with_ellipsis(line, max_chars);
+        }
+    }
+    if overflowed {
         if let Some(last) = lines.last_mut() {
-            if last.chars().count() > 2 {
-                last.truncate(last.chars().count() - 2);
-                last.push('…');
+            if !last.ends_with('…') {
+                if last.chars().count() >= max_chars {
+                    *last = truncate_chars_with_ellipsis(last, max_chars);
+                } else {
+                    last.push('…');
+                }
             }
         }
     }
@@ -623,15 +851,9 @@ fn wrap_cell(text: &str, width: f32, char_w: f32) -> Vec<String> {
 }
 
 fn truncate_to(text: &str, width: f32, char_w: f32) -> String {
-    let max_chars = (width / char_w).floor().max(4.0) as usize;
-    let count = text.chars().count();
-    if count <= max_chars {
-        text.to_string()
-    } else {
-        let mut out: String = text.chars().take(max_chars - 1).collect();
-        out.push('…');
-        out
-    }
+    let usable_w = (width - 2.0 * CELL_PAD_X).max(20.0);
+    let max_chars = (usable_w / char_w).floor().max(4.0) as usize;
+    truncate_chars_with_ellipsis(text, max_chars)
 }
 
 // ---------------------------------------------------------------------------
@@ -724,9 +946,9 @@ fn render_native_table(report: &AssignmentReport, l10n: &L10n, flow: &mut Flow) 
                     l10n.empty_output().to_string(),
                     String::new(),
                 ],
-                5.0,
+                TABLE_CHAR_W,
             ),
-            18.0,
+            ROW_SINGLE_H,
         );
         return;
     }
@@ -739,7 +961,7 @@ fn render_native_table(report: &AssignmentReport, l10n: &L10n, flow: &mut Flow) 
         &columns,
         &header,
         &rows,
-        5.0,
+        TABLE_CHAR_W,
     );
 }
 
@@ -789,9 +1011,9 @@ fn render_mode_page(
                     l10n.empty_output().to_string(),
                     String::new(),
                 ],
-                5.0,
+                TABLE_CHAR_W,
             ),
-            18.0,
+            ROW_SINGLE_H,
         );
         return;
     }
@@ -803,13 +1025,21 @@ fn render_mode_page(
         &columns,
         &header,
         &rows,
-        5.0,
+        TABLE_CHAR_W,
     );
+}
+
+fn notes_block_height(report: &AssignmentReport) -> f32 {
+    if report.notes.is_empty() {
+        0.0
+    } else {
+        18.0 + (report.notes.len().saturating_sub(1) as f32) * 12.0 + 6.0
+    }
 }
 
 fn notes_block(report: &AssignmentReport, y: f32) -> String {
     let mut s = String::new();
-    let mut yy = y + 4.0;
+    let mut yy = y + 18.0;
     for note in &report.notes {
         s.push_str(&svg_text(
             MARGIN + 10.0,
@@ -820,7 +1050,7 @@ fn notes_block(report: &AssignmentReport, y: f32) -> String {
             "start",
             note,
         ));
-        yy += 11.0;
+        yy += 12.0;
     }
     s
 }
@@ -1115,5 +1345,237 @@ mod tests {
         assert!(pages.contains("stick_trigger"));
         assert!(!pages.contains("Switch 3 arriba"));
         assert!(!pages.contains("Gatillo principal"));
+    }
+
+    fn extract_text_y_containing(svg: &str, needle: &str) -> f32 {
+        let pos = svg
+            .find(needle)
+            .unwrap_or_else(|| panic!("no se encontró '{needle}' en el SVG"));
+        let start = svg[..pos]
+            .rfind("<text ")
+            .expect("el fragmento debe estar dentro de un <text>");
+        let tag_end = svg[start..]
+            .find('>')
+            .map(|rel| start + rel)
+            .expect("<text> sin cierre '>'");
+        let tag = &svg[start..tag_end];
+        let y_attr = tag.find("y=\"").expect("<text> debe tener atributo y");
+        let after = &tag[y_attr + 3..];
+        let quote_end = after.find('"').expect("atributo y sin cierre");
+        after[..quote_end]
+            .parse::<f32>()
+            .expect("el atributo y debe ser f32")
+    }
+
+    fn extract_line_y_positions(svg: &str) -> Vec<f32> {
+        let mut ys = Vec::new();
+        let mut rest = svg;
+        while let Some(idx) = rest.find("<line ") {
+            let after_line = &rest[idx..];
+            let end = after_line.find("/>").unwrap_or(after_line.len());
+            let tag = &after_line[..end];
+            if let Some(y1_idx) = tag.find("y1=\"") {
+                let val_start = &tag[y1_idx + 4..];
+                if let Some(q) = val_start.find('"') {
+                    if let Ok(y) = val_start[..q].parse::<f32>() {
+                        ys.push(y);
+                    }
+                }
+            }
+            rest = &after_line[end..];
+        }
+        ys
+    }
+
+    #[test]
+    fn wrap_cell_limits_to_two_lines_and_handles_utf8_safely() {
+        let text =
+            "Ctrl + Shift + A (50 ms) → Alt + B (120 ms) → Acción larga con tilde y flecha → F12";
+        let width = 120.0;
+        let usable_w = (width - 2.0 * CELL_PAD_X).max(20.0);
+        let max_chars = (usable_w / TABLE_CHAR_W).floor().max(6.0) as usize;
+        let lines = wrap_cell(text, width, TABLE_CHAR_W);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].ends_with('…'));
+        for line in &lines {
+            assert!(
+                line.chars().count() <= max_chars,
+                "línea '{}' excede {} caracteres",
+                line,
+                max_chars
+            );
+        }
+    }
+
+    #[test]
+    fn multiline_macro_row_expands_without_overlapping_divider() {
+        let mut profile = sample();
+        let prog = profile.programming.as_mut().unwrap();
+        let steps: Vec<x56_core::MacroStep> = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+            .into_iter()
+            .map(|k| x56_core::MacroStep {
+                keys: vec!["Ctrl".to_string(), k.to_string()],
+                delay_ms: 120,
+            })
+            .collect();
+        prog.set_cell(
+            ModeSlot::M1,
+            CommandCell {
+                button_id: "thr_sw_11".to_string(),
+                name: "Secuencia extensa".to_string(),
+                steps,
+                ..Default::default()
+            },
+        );
+
+        let report = build_report(&profile, &ReportOptions::default()).unwrap();
+        let pages = render(&report);
+        // Página 0: portada, página 1: nativos, página 2: Modo 1.
+        let m1_svg = &pages[2].svg;
+        let line_ys = extract_line_y_positions(m1_svg);
+        assert_eq!(line_ys.len(), 2, "M1 debe tener 2 filas");
+        assert!(
+            (line_ys[1] - line_ys[0] - ROW_DOUBLE_H).abs() < 0.1,
+            "la fila macro debe medir {} pt (divisores {:?})",
+            ROW_DOUBLE_H,
+            line_ys
+        );
+        let truncated_y = extract_text_y_containing(m1_svg, "…");
+        assert!(
+            line_ys[1] - truncated_y >= 5.0,
+            "la 2ª línea ({truncated_y}) debe quedar al menos 5 pt sobre el divisor ({})",
+            line_ys[1]
+        );
+    }
+
+    #[test]
+    fn notes_block_has_clearance_below_last_table_row() {
+        let profile = sample();
+        let report = build_report(&profile, &ReportOptions::default()).unwrap();
+        let pages = render(&report);
+        let last_svg = &pages.last().unwrap().svg;
+        let last_line_y = extract_line_y_positions(last_svg)
+            .into_iter()
+            .reduce(f32::max)
+            .expect("la última página debe tener al menos una línea de tabla");
+        let note_y = extract_text_y_containing(last_svg, "Los botones nativos se declaran");
+        assert!(
+            note_y - last_line_y >= 16.0,
+            "la primera nota ({note_y}) está demasiado cerca de la última línea ({last_line_y})"
+        );
+    }
+
+    fn extract_svg_attr(tag: &str, attr: &str) -> f32 {
+        let pat = format!("{attr}=\"");
+        let idx = tag
+            .find(&pat)
+            .unwrap_or_else(|| panic!("falta atributo {attr} en '{tag}'"));
+        let after = &tag[idx + pat.len()..];
+        let end = after.find('"').expect("atributo sin cierre");
+        after[..end].parse::<f32>().expect("atributo numérico")
+    }
+
+    fn extract_text_xy_exact(svg: &str, exact_text: &str) -> (f32, f32) {
+        let needle = format!(">{exact_text}</text>");
+        let pos = svg
+            .find(&needle)
+            .unwrap_or_else(|| panic!("no se encontró '{exact_text}'"));
+        let start = svg[..pos].rfind("<text ").expect("dentro de <text>");
+        let tag = &svg[start..pos];
+        (extract_svg_attr(tag, "x"), extract_svg_attr(tag, "y"))
+    }
+
+    fn has_circle_near(svg: &str, target_x: f32, target_y: f32) -> bool {
+        let mut rest = svg;
+        while let Some(idx) = rest.find("<circle ") {
+            let after = &rest[idx..];
+            let end = after.find("/>").unwrap_or(after.len());
+            let tag = &after[..end];
+            let cx = extract_svg_attr(tag, "cx");
+            let cy = extract_svg_attr(tag, "cy");
+            if (cx - target_x).abs() < 0.5 && (target_y - cy).abs() < 3.0 {
+                return true;
+            }
+            rest = &after[end..];
+        }
+        false
+    }
+
+    #[test]
+    fn directional_clusters_render_center_prefix_and_inner_numbers() {
+        let profile = sample();
+        let report = build_report(&profile, &ReportOptions::default()).unwrap();
+        let pages = render(&report);
+        let cover = &pages[0].svg;
+
+        assert_eq!(cover.matches(">S</text>").count(), 3);
+        assert_eq!(cover.matches(">T</text>").count(), 2);
+
+        for num in [1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19] {
+            let needle = format!(">{num}</text>");
+            assert!(cover.contains(&needle), "falta número interior {num}");
+        }
+
+        for old_label in ["S1", "S6", "S11", "T12", "T16"] {
+            let needle = format!(">{old_label}</text>");
+            assert!(
+                !cover.contains(&needle),
+                "no debe aparecer la etiqueta compuesta {old_label} en la portada"
+            );
+        }
+
+        // Nodos no direccionales mantienen su prefijo + número.
+        assert!(cover.contains(">S5</text>"));
+        assert!(cover.contains(">T1</text>"));
+
+        // Los números únicos de direccionales están centrados dentro de su círculo.
+        for unique_num in ["1", "15"] {
+            let (tx, ty) = extract_text_xy_exact(cover, unique_num);
+            assert!(
+                has_circle_near(cover, tx, ty),
+                "la etiqueta '{unique_num}' en ({tx}, {ty}) no está dentro de su círculo"
+            );
+        }
+    }
+
+    #[test]
+    fn footer_centers_profile_and_places_page_number_on_bottom_right_border() {
+        let mut profile = sample();
+        profile.name = "Elite & Dangerous (Híbrido)".to_string();
+        let report = build_report(&profile, &ReportOptions::default()).unwrap();
+        let pages = render(&report);
+        let cover = &pages[0].svg;
+
+        // El borde es sólido continuo (sin punteado).
+        assert!(!cover.contains("stroke-dasharray"));
+        // No se duplica el escape XML ni se muestra "Página".
+        assert!(!cover.contains("&amp;amp;"));
+        assert!(!cover.contains("Página "));
+
+        let expected_y = PAGE_H - 14.0 + 3.1;
+        let (title_x, title_y) = extract_text_xy_exact(cover, "Elite &amp; Dangerous (Híbrido)");
+        assert!(
+            (title_x - PAGE_W / 2.0).abs() < 0.2,
+            "título del footer debe estar centrado ({title_x})"
+        );
+        assert!(
+            (title_y - expected_y).abs() < 0.2,
+            "título del footer debe alinearse sobre el borde inferior ({title_y})"
+        );
+
+        let page_text = format!("1/{}", pages.len());
+        let (page_x, page_y) = extract_text_xy_exact(cover, &page_text);
+        assert!(
+            page_x > PAGE_W - 100.0 && page_x < PAGE_W - 14.0,
+            "número de página debe ir en esquina inferior derecha ({page_x})"
+        );
+        assert!(
+            (page_y - expected_y).abs() < 0.2,
+            "número de página debe alinearse sobre el borde inferior ({page_y})"
+        );
+
+        // Hay exactamente dos máscaras blancas sobre el borde inferior (y = 574.5).
+        let mask_needle = "y=\"574.5\"";
+        assert_eq!(cover.matches(mask_needle).count(), 2);
     }
 }

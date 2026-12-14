@@ -129,6 +129,62 @@ pub fn node_label_for(id: &str) -> Option<String> {
     node_label_map().get(id).cloned()
 }
 
+/// Grupo direccional de 4 vías (POV o HAT) para etiquetado compacto en el diagrama.
+#[derive(Debug, Clone, Copy)]
+pub struct DirectionalCluster {
+    pub prefix: &'static str,
+    pub node_ids: [&'static str; 4],
+}
+
+const STICK_CLUSTERS: [DirectionalCluster; 3] = [
+    DirectionalCluster {
+        prefix: "S",
+        node_ids: [
+            "stick_pov_up",
+            "stick_pov_right",
+            "stick_pov_down",
+            "stick_pov_left",
+        ],
+    },
+    DirectionalCluster {
+        prefix: "S",
+        node_ids: [
+            "stick_h1_up",
+            "stick_h1_right",
+            "stick_h1_down",
+            "stick_h1_left",
+        ],
+    },
+    DirectionalCluster {
+        prefix: "S",
+        node_ids: [
+            "stick_h2_up",
+            "stick_h2_right",
+            "stick_h2_down",
+            "stick_h2_left",
+        ],
+    },
+];
+
+const THROTTLE_CLUSTERS: [DirectionalCluster; 2] = [
+    DirectionalCluster {
+        prefix: "T",
+        node_ids: ["thr_h3_up", "thr_h3_right", "thr_h3_down", "thr_h3_left"],
+    },
+    DirectionalCluster {
+        prefix: "T",
+        node_ids: ["thr_h4_up", "thr_h4_right", "thr_h4_down", "thr_h4_left"],
+    },
+];
+
+/// Grupos direccionales de 4 vías pertenecientes a un dispositivo.
+pub fn directional_clusters_for(device: DeviceKind) -> &'static [DirectionalCluster] {
+    match device {
+        DeviceKind::Stick => &STICK_CLUSTERS,
+        DeviceKind::Throttle => &THROTTLE_CLUSTERS,
+    }
+}
+
 /// Nodos correspondientes a un dispositivo.
 pub fn nodes_for(device: DeviceKind) -> Vec<SchematicNode> {
     match device {
@@ -158,5 +214,40 @@ mod tests {
             Some("T9")
         );
         assert_eq!(map.get("thr_sw_1").map(String::as_str), Some("T28"));
+    }
+
+    #[test]
+    fn directional_clusters_match_expected_ranges() {
+        let map = node_label_map();
+        let stick = directional_clusters_for(DeviceKind::Stick);
+        let throttle = directional_clusters_for(DeviceKind::Throttle);
+        assert_eq!(stick.len(), 3);
+        assert_eq!(throttle.len(), 2);
+
+        let expected: Vec<(&str, [&str; 4])> = vec![
+            ("S", ["S1", "S2", "S3", "S4"]),
+            ("S", ["S6", "S7", "S8", "S9"]),
+            ("S", ["S11", "S12", "S13", "S14"]),
+            ("T", ["T12", "T13", "T14", "T15"]),
+            ("T", ["T16", "T17", "T18", "T19"]),
+        ];
+        let actual: Vec<(&str, Vec<&str>)> = stick
+            .iter()
+            .chain(throttle.iter())
+            .map(|c| {
+                (
+                    c.prefix,
+                    c.node_ids
+                        .iter()
+                        .map(|id| map.get(*id).expect("id válido").as_str())
+                        .collect(),
+                )
+            })
+            .collect();
+
+        for (act, (exp_prefix, exp_labels)) in actual.iter().zip(expected.iter()) {
+            assert_eq!(act.0, *exp_prefix);
+            assert_eq!(act.1.as_slice(), exp_labels);
+        }
     }
 }

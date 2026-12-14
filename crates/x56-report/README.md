@@ -74,5 +74,6 @@ pub fn export_report(profile: &FullProfile, opts: &ReportOptions,
   sola vez y aplican por igual a M1, M2 y S1).
 - **Una página por modo** (M1/M2/S1): tabla con nº de nodo, botón, nombre, salida y tipo
   (`KEY`, `MACRO`, `JOY`, `EMPTY`), paginada solo si hay más filas de las que caben (~26).
-- **Pie de página**: nombre del perfil y `Página X/Y`.
+- **Pie de página**: nombre del perfil centrado y contador `X/Y` en la esquina inferior
+  derecha, integrados sobre el borde inferior.
 - **Notas**: binding nativo global, dependencia de macros de `uinput` y simulador activo.
