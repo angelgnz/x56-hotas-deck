@@ -500,6 +500,12 @@ prog-profile-synced = Perfil sincronizado y uinput listo
 # Exportación de Reporte Imprimible (PDF/PNG/SVG)
 prog-report-export = Exportar reporte
 prog-report-export-tooltip = Genera un reporte imprimible (PDF/PNG/SVG) de las asignaciones del perfil activo.
+prog-report-labels-title = Formato de columna Botón
+prog-report-labels-friendly = Amigable
+prog-report-labels-technical = ID técnico
+prog-report-labels-friendly-hint = Muestra nombres traducidos (p. ej. «Botón D»)
+prog-report-labels-technical-hint = Muestra los identificadores del perfil (p. ej. «stick_btn_d»)
+prog-report-export-confirm = Guardar reporte…
 report-dialog-title = Exportar reporte
 report-exported = Reporte exportado: { $count } archivo(s) — { $list }
 report-export-error = Error exportando reporte: { $err }
@@ -588,6 +594,7 @@ prog-label-sw3 = Switch 3 arriba
 prog-label-sw4 = Switch 4 abajo
 prog-label-sw5 = Switch 5 arriba
 prog-label-sw6 = Switch 6 abajo
+prog-label-ministick-push = Minipalanca push (pulgar)
 
 # Pestaña de Calibración Hall
 cal-title = Calibración neutral de sensores Hall

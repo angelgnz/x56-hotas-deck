@@ -12,7 +12,7 @@ use crate::l10n::L10n;
 use crate::model::{AssignmentKind, AssignmentReport};
 use crate::schematic;
 use crate::util::{wrap_text, xml_escape};
-use crate::{ReportError, ReportFormat};
+use crate::{ButtonLabelStyle, ReportError, ReportFormat};
 
 /// Geometría de una página A4 apaisada, en puntos (pt).
 const PAGE_W: f32 = 842.0;
@@ -59,7 +59,7 @@ pub fn render(report: &AssignmentReport) -> Vec<ReportPage> {
     for mode in &report.modes {
         // Cada modo arranca en página nueva.
         flow.new_page();
-        render_mode_page(mode, &l10n, &mut flow);
+        render_mode_page(mode, report.button_labels, &l10n, &mut flow);
     }
 
     // Notas al pie de la última página.
@@ -316,21 +316,21 @@ fn diagram_block(report: &AssignmentReport, l10n: &L10n, y: f32) -> String {
     let mut s = String::new();
     s.push_str(&draw_device_diagram(
         report,
-        DeviceKind::Stick,
+        DeviceKind::Throttle,
         MARGIN,
         top,
         box_w,
         box_h,
-        l10n.stick(),
+        l10n.throttle(),
     ));
     s.push_str(&draw_device_diagram(
         report,
-        DeviceKind::Throttle,
+        DeviceKind::Stick,
         MARGIN + box_w + 16.0,
         top,
         box_w,
         box_h,
-        l10n.throttle(),
+        l10n.stick(),
     ));
     s
 }
@@ -678,6 +678,13 @@ fn mode_table_columns() -> Vec<Col> {
     ]
 }
 
+fn format_button_cell(button_id: &str, label: &str, style: ButtonLabelStyle) -> String {
+    match style {
+        ButtonLabelStyle::Friendly => label.to_string(),
+        ButtonLabelStyle::TechnicalId => button_id.to_string(),
+    }
+}
+
 fn render_native_table(report: &AssignmentReport, l10n: &L10n, flow: &mut Flow) {
     let header = [
         l10n.col_node(),
@@ -692,7 +699,7 @@ fn render_native_table(report: &AssignmentReport, l10n: &L10n, flow: &mut Flow) 
         .map(|n| {
             vec![
                 n.node.clone().unwrap_or_else(|| "—".to_string()),
-                format!("{} · {}", n.button_id, n.label),
+                format_button_cell(&n.button_id, &n.label, report.button_labels),
                 if n.actions.is_empty() {
                     l10n.empty_output().to_string()
                 } else {
@@ -736,7 +743,12 @@ fn render_native_table(report: &AssignmentReport, l10n: &L10n, flow: &mut Flow) 
     );
 }
 
-fn render_mode_page(mode: &crate::model::ModeInfo, l10n: &L10n, flow: &mut Flow) {
+fn render_mode_page(
+    mode: &crate::model::ModeInfo,
+    button_labels: ButtonLabelStyle,
+    l10n: &L10n,
+    flow: &mut Flow,
+) {
     let header = [
         l10n.col_node(),
         l10n.col_button(),
@@ -752,7 +764,7 @@ fn render_mode_page(mode: &crate::model::ModeInfo, l10n: &L10n, flow: &mut Flow)
         .map(|a| {
             vec![
                 a.node.clone().unwrap_or_else(|| "—".to_string()),
-                a.button_id.clone(),
+                format_button_cell(&a.button_id, &a.label, button_labels),
                 a.name.clone(),
                 if a.output.is_empty() {
                     l10n.empty_output().to_string()
@@ -1011,5 +1023,97 @@ mod tests {
         let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
         assert!(w > 0 && h > 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn extract_text_x(svg: &str, exact_text: &str) -> f32 {
+        let needle = format!(">{exact_text}</text>");
+        let end = svg
+            .find(&needle)
+            .unwrap_or_else(|| panic!("no se encontró el texto '{exact_text}' en el SVG"));
+        let start = svg[..end]
+            .rfind("<text ")
+            .expect("el texto debe estar dentro de un elemento <text>");
+        let tag = &svg[start..end];
+        let x_attr = tag
+            .find("x=\"")
+            .expect("el elemento <text> debe tener atributo x");
+        let after = &tag[x_attr + 3..];
+        let quote_end = after.find('"').expect("atributo x sin cierre");
+        after[..quote_end]
+            .parse::<f32>()
+            .expect("el atributo x debe ser f32")
+    }
+
+    #[test]
+    fn throttle_diagram_is_left_of_stick() {
+        let profile = sample();
+
+        let report_es = build_report(&profile, &ReportOptions::default()).unwrap();
+        let pages_es = render(&report_es);
+        let cover_es = &pages_es[0].svg;
+        let throttle_x_es = extract_text_x(cover_es, "Acelerador (Throttle)");
+        let stick_x_es = extract_text_x(cover_es, "Palanca (Stick)");
+        assert!(
+            throttle_x_es < stick_x_es,
+            "Throttle ({throttle_x_es}) debe ir a la izquierda de Stick ({stick_x_es})"
+        );
+        assert!((throttle_x_es - (MARGIN + 8.0)).abs() < 0.1);
+        assert!(stick_x_es > PAGE_W / 2.0);
+
+        let opts_en = ReportOptions {
+            language: crate::ReportLanguage::En,
+            ..Default::default()
+        };
+        let report_en = build_report(&profile, &opts_en).unwrap();
+        let pages_en = render(&report_en);
+        let cover_en = &pages_en[0].svg;
+        let throttle_x_en = extract_text_x(cover_en, "Throttle");
+        let stick_x_en = extract_text_x(cover_en, "Stick");
+        assert!(
+            throttle_x_en < stick_x_en,
+            "Throttle ({throttle_x_en}) debe ir a la izquierda de Stick ({stick_x_en})"
+        );
+        assert!((throttle_x_en - (MARGIN + 8.0)).abs() < 0.1);
+        assert!(stick_x_en > PAGE_W / 2.0);
+    }
+
+    #[test]
+    fn button_labels_friendly_respects_language() {
+        let profile = sample();
+
+        let report_es = build_report(&profile, &ReportOptions::default()).unwrap();
+        let pages_es: String = render(&report_es).into_iter().map(|p| p.svg).collect();
+        assert!(pages_es.contains("Switch 3 arriba"));
+        assert!(pages_es.contains("Gatillo principal"));
+        assert!(!pages_es.contains("thr_sw_3"));
+        assert!(!pages_es.contains("stick_trigger"));
+
+        let opts_en = ReportOptions {
+            language: crate::ReportLanguage::En,
+            ..Default::default()
+        };
+        let report_en = build_report(&profile, &opts_en).unwrap();
+        let pages_en: String = render(&report_en).into_iter().map(|p| p.svg).collect();
+        assert!(pages_en.contains("Switch 3 up"));
+        assert!(pages_en.contains("Primary trigger"));
+        assert!(!pages_en.contains("Switch 3 arriba"));
+        assert!(!pages_en.contains("Gatillo principal"));
+        assert!(!pages_en.contains("thr_sw_3"));
+        assert!(!pages_en.contains("stick_trigger"));
+    }
+
+    #[test]
+    fn button_labels_technical_id_renders_raw_ids() {
+        let profile = sample();
+        let opts = ReportOptions {
+            button_labels: ButtonLabelStyle::TechnicalId,
+            ..Default::default()
+        };
+        let report = build_report(&profile, &opts).unwrap();
+        let pages: String = render(&report).into_iter().map(|p| p.svg).collect();
+        assert!(pages.contains("thr_sw_3"));
+        assert!(pages.contains("stick_trigger"));
+        assert!(!pages.contains("Switch 3 arriba"));
+        assert!(!pages.contains("Gatillo principal"));
     }
 }

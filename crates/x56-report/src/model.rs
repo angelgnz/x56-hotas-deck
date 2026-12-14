@@ -6,7 +6,7 @@ use x56_core::{all_button_descriptors, ButtonDescriptor, FullProfile, GameId, Mo
 
 use crate::schematic;
 use crate::util;
-use crate::{ReportError, ReportLanguage, ReportOptions};
+use crate::{ButtonLabelStyle, ReportError, ReportLanguage, ReportOptions};
 
 /// Tipo de una asignación.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +45,7 @@ pub struct NativeAssignment {
 #[derive(Debug, Clone)]
 pub struct ModeAssignment {
     pub button_id: String,
+    pub label: String,
     pub node: Option<String>,
     pub name: String,
     pub output: String,
@@ -69,6 +70,7 @@ pub struct AssignmentReport {
     pub date: String,
     pub version: String,
     pub language: ReportLanguage,
+    pub button_labels: ButtonLabelStyle,
     pub native: Vec<NativeAssignment>,
     pub modes: Vec<ModeInfo>,
     pub notes: Vec<String>,
@@ -96,11 +98,10 @@ pub fn build_report(
         .map(|d| (d.id.clone(), d))
         .collect();
 
+    let core_lang = opts.language.to_core_language();
     let label_for = |id: &str| {
-        descriptors
-            .get(id)
-            .map(|d| x56_core::strip_parentheticals(d.label))
-            .unwrap_or_else(|| id.to_string())
+        let fallback = descriptors.get(id).map(|d| d.label).unwrap_or(id);
+        x56_core::localized_button_label(id, core_lang, fallback)
     };
     // --- Asignaciones nativas globales (una sola vez) ---
     let mut native: Vec<NativeAssignment> = Vec::new();
@@ -153,11 +154,13 @@ pub fn build_report(
             } else {
                 (AssignmentKind::Empty, String::new())
             };
+            let friendly_label = label_for(&desc.id);
             assignments.push(ModeAssignment {
                 button_id: desc.id.clone(),
+                label: friendly_label.clone(),
                 node: schematic::node_label_for(&desc.id),
                 name: if cell.name.trim().is_empty() {
-                    desc.label.to_string()
+                    friendly_label
                 } else {
                     cell.name.clone()
                 },
@@ -187,6 +190,7 @@ pub fn build_report(
         date: util::today_iso(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         language: opts.language,
+        button_labels: opts.button_labels,
         native,
         modes: mode_infos,
         notes,

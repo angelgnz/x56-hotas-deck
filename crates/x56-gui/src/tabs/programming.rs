@@ -78,6 +78,7 @@ pub struct ProgrammingTab {
     pub status_message: Option<(String, bool)>,
     pub test_input_text: String,
     pub report_export_requested: bool,
+    pub report_button_labels: x56_report::ButtonLabelStyle,
 
     pub search_query: String,
     pub filter_category: FilterCategory,
@@ -251,6 +252,7 @@ impl ProgrammingTab {
             status_message: None,
             test_input_text: String::new(),
             report_export_requested: false,
+            report_button_labels: x56_report::ButtonLabelStyle::Friendly,
 
             search_query: String::new(),
             filter_category: FilterCategory::Todos,
@@ -887,13 +889,71 @@ impl ProgrammingTab {
 
                 // Global simulator selector and test loop trigger, anchored to the far right.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Exportación de reporte imprimible (PDF/PNG/SVG) del perfil activo.
-                    if theme::secondary_button(ui, &x56_core::t!("prog-report-export"))
-                        .on_hover_text(x56_core::t!("prog-report-export-tooltip"))
-                        .clicked()
-                    {
-                        self.report_export_requested = true;
-                    }
+                    // Exportación de reporte imprimible (PDF/PNG/SVG) con selector de formato de botón.
+                    let export_btn =
+                        theme::secondary_button(ui, &x56_core::t!("prog-report-export"))
+                            .on_hover_text(x56_core::t!("prog-report-export-tooltip"));
+                    egui::Popup::from_toggle_button_response(&export_btn)
+                        .id(egui::Id::unique("prog_report_export_popup"))
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .width(260.0)
+                        .show(|ui| {
+                            ui.label(
+                                RichText::new(x56_core::t!("prog-report-labels-title"))
+                                    .size(FONT_BODY)
+                                    .strong()
+                                    .color(COLOR_TEXT_PRIMARY),
+                            );
+                            ui.add_space(SPACE_XS);
+                            ui.horizontal(|ui| {
+                                let friendly_selected = self.report_button_labels
+                                    == x56_report::ButtonLabelStyle::Friendly;
+                                if theme::segmented_button(
+                                    ui,
+                                    &x56_core::t!("prog-report-labels-friendly"),
+                                    friendly_selected,
+                                )
+                                .clicked()
+                                {
+                                    self.report_button_labels =
+                                        x56_report::ButtonLabelStyle::Friendly;
+                                }
+                                if theme::segmented_button(
+                                    ui,
+                                    &x56_core::t!("prog-report-labels-technical"),
+                                    !friendly_selected,
+                                )
+                                .clicked()
+                                {
+                                    self.report_button_labels =
+                                        x56_report::ButtonLabelStyle::TechnicalId;
+                                }
+                            });
+                            ui.add_space(SPACE_XS);
+                            let hint_key = match self.report_button_labels {
+                                x56_report::ButtonLabelStyle::Friendly => {
+                                    "prog-report-labels-friendly-hint"
+                                }
+                                x56_report::ButtonLabelStyle::TechnicalId => {
+                                    "prog-report-labels-technical-hint"
+                                }
+                            };
+                            ui.label(
+                                RichText::new(x56_core::t!(hint_key))
+                                    .size(FONT_META)
+                                    .color(COLOR_TEXT_MUTED),
+                            );
+                            ui.add_space(SPACE_SM);
+                            if theme::primary_button(
+                                ui,
+                                &x56_core::t!("prog-report-export-confirm"),
+                            )
+                            .clicked()
+                            {
+                                self.report_export_requested = true;
+                                egui::Popup::close_all(ui.ctx());
+                            }
+                        });
                     self.render_simulator_selector(ui, "prog_toolbar_sim_selector");
                     if theme::secondary_button(ui, &x56_core::t!("prog-test-loop")).clicked() {
                         self.show_test_window = true;
@@ -4111,63 +4171,7 @@ pub(crate) fn control_meta_for(id: &str) -> ControlMeta {
 }
 
 pub(crate) fn localized_node_name_by_id(id: &str, fallback: &str) -> String {
-    let key = match id {
-        "stick_pov_up" => Some("prog-label-pov-up"),
-        "stick_pov_right" => Some("prog-label-pov-right"),
-        "stick_pov_down" => Some("prog-label-pov-down"),
-        "stick_pov_left" => Some("prog-label-pov-left"),
-        "stick_btn_a" => Some("prog-label-btn-a"),
-        "stick_h1_up" => Some("prog-label-h1-up"),
-        "stick_h1_right" => Some("prog-label-h1-right"),
-        "stick_h1_down" => Some("prog-label-h1-down"),
-        "stick_h1_left" => Some("prog-label-h1-left"),
-        "stick_btn_b" => Some("prog-label-btn-b"),
-        "stick_h2_up" => Some("prog-label-h2-up"),
-        "stick_h2_right" => Some("prog-label-h2-right"),
-        "stick_h2_down" => Some("prog-label-h2-down"),
-        "stick_h2_left" => Some("prog-label-h2-left"),
-        "stick_trigger" => Some("prog-label-trigger"),
-        "stick_btn_c" => Some("prog-label-btn-c"),
-        "stick_pinkie" => Some("prog-label-pinkie"),
-        "stick_btn_d" => Some("prog-label-btn-d"),
-        "thr_scroll_fwd" => Some("prog-label-scroll-fwd"),
-        "thr_scroll_bck" => Some("prog-label-scroll-bck"),
-        "thr_k1_up" => Some("prog-label-k1-up"),
-        "thr_k1_down" => Some("prog-label-k1-down"),
-        "thr_btn_i" => Some("prog-label-btn-i"),
-        "thr_btn_h" => Some("prog-label-btn-h"),
-        "thr_sld" => Some("prog-label-sld"),
-        "thr_btn_e" => Some("prog-label-btn-e"),
-        "thr_rty_f_push" => Some("prog-label-rty-f-push"),
-        "thr_rty_g_push" => Some("prog-label-rty-g-push"),
-        "thr_h3_up" => Some("prog-label-h3-up"),
-        "thr_h3_right" => Some("prog-label-h3-right"),
-        "thr_h3_down" => Some("prog-label-h3-down"),
-        "thr_h3_left" => Some("prog-label-h3-left"),
-        "thr_h4_up" => Some("prog-label-h4-up"),
-        "thr_h4_right" => Some("prog-label-h4-right"),
-        "thr_h4_down" => Some("prog-label-h4-down"),
-        "thr_h4_left" => Some("prog-label-h4-left"),
-        "thr_sw_13" => Some("prog-label-sw13"),
-        "thr_sw_14" => Some("prog-label-sw14"),
-        "thr_sw_11" => Some("prog-label-sw11"),
-        "thr_sw_12" => Some("prog-label-sw12"),
-        "thr_sw_9" => Some("prog-label-sw9"),
-        "thr_sw_10" => Some("prog-label-sw10"),
-        "thr_sw_7" => Some("prog-label-sw7"),
-        "thr_sw_8" => Some("prog-label-sw8"),
-        "thr_sw_1" => Some("prog-label-sw1"),
-        "thr_sw_2" => Some("prog-label-sw2"),
-        "thr_sw_3" => Some("prog-label-sw3"),
-        "thr_sw_4" => Some("prog-label-sw4"),
-        "thr_sw_5" => Some("prog-label-sw5"),
-        "thr_sw_6" => Some("prog-label-sw6"),
-        _ => None,
-    };
-    let raw = key
-        .map(|k| x56_core::t!(k))
-        .unwrap_or_else(|| fallback.to_string());
-    x56_core::strip_parentheticals(&raw)
+    x56_core::localized_button_label(id, x56_core::i18n::current_language(), fallback)
 }
 
 /// Maps an egui key to a canonical Linux / uinput key name.

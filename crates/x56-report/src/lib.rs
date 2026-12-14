@@ -43,6 +43,25 @@ pub enum ReportLanguage {
     En,
 }
 
+impl ReportLanguage {
+    pub(crate) fn to_core_language(self) -> x56_core::Language {
+        match self {
+            Self::Es => x56_core::Language::EsEs,
+            Self::En => x56_core::Language::EnUs,
+        }
+    }
+}
+
+/// Formato de presentación de la columna «Botón» en las tablas del reporte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonLabelStyle {
+    /// Nombre amigable localizado según el idioma del reporte (p. ej. `Botón D` / `Button D`).
+    #[default]
+    Friendly,
+    /// Identificador técnico con guiones bajos del perfil (p. ej. `stick_btn_d`).
+    TechnicalId,
+}
+
 /// Opciones de generación de un reporte.
 #[derive(Debug, Clone)]
 pub struct ReportOptions {
@@ -52,6 +71,8 @@ pub struct ReportOptions {
     pub language: ReportLanguage,
     /// Modo a incluir (`None` = todos los modos M1/M2/S1).
     pub mode: Option<ModeSlot>,
+    /// Formato de la columna «Botón» (`Friendly` por defecto).
+    pub button_labels: ButtonLabelStyle,
 }
 
 impl Default for ReportOptions {
@@ -60,6 +81,7 @@ impl Default for ReportOptions {
             game: GameId::EliteDangerous,
             language: ReportLanguage::Es,
             mode: None,
+            button_labels: ButtonLabelStyle::Friendly,
         }
     }
 }

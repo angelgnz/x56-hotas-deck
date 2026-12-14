@@ -45,11 +45,13 @@ La cadena de generación es:
 ```rust
 pub enum ReportFormat { Pdf, Png, Svg }
 pub enum ReportLanguage { Es, En }      // por defecto Es
+pub enum ButtonLabelStyle { Friendly, TechnicalId } // por defecto Friendly
 
 pub struct ReportOptions {
     pub game: GameId,                    // simulador objetivo
     pub language: ReportLanguage,
     pub mode: Option<ModeSlot>,          // None = todos
+    pub button_labels: ButtonLabelStyle, // formato de la columna Botón
 }
 
 pub struct ReportOutput {
@@ -67,7 +69,7 @@ pub fn export_report(profile: &FullProfile, opts: &ReportOptions,
 ## Estructura del reporte
 
 - **Portada**: título, nombre del perfil, simulador, fecha y versión; diagrama vectorial de
-  Stick y Throttle; y leyenda de colores.
+  Throttle (izquierda) y Stick (derecha); y leyenda de colores.
 - **Asignaciones nativas globales**: una tabla en página propia (los nativos se declaran una
   sola vez y aplican por igual a M1, M2 y S1).
 - **Una página por modo** (M1/M2/S1): tabla con nº de nodo, botón, nombre, salida y tipo
