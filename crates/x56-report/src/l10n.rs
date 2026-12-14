@@ -109,10 +109,6 @@ impl L10n {
         self.tr("Acelerador (Throttle)", "Throttle")
     }
 
-    pub fn footer_page(&self) -> &'static str {
-        self.tr("Página", "Page")
-    }
-
     pub fn empty_output(&self) -> &'static str {
         self.tr("—", "—")
     }

@@ -332,6 +332,73 @@ pub fn strip_parentheticals(label: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Devuelve la clave de localización Fluent (`prog-label-*`) asociada a un `button_id`.
+pub fn button_label_i18n_key(id: &str) -> Option<&'static str> {
+    match id {
+        "stick_pov_up" => Some("prog-label-pov-up"),
+        "stick_pov_right" => Some("prog-label-pov-right"),
+        "stick_pov_down" => Some("prog-label-pov-down"),
+        "stick_pov_left" => Some("prog-label-pov-left"),
+        "stick_btn_a" => Some("prog-label-btn-a"),
+        "stick_h1_up" => Some("prog-label-h1-up"),
+        "stick_h1_right" => Some("prog-label-h1-right"),
+        "stick_h1_down" => Some("prog-label-h1-down"),
+        "stick_h1_left" => Some("prog-label-h1-left"),
+        "stick_btn_b" => Some("prog-label-btn-b"),
+        "stick_h2_up" => Some("prog-label-h2-up"),
+        "stick_h2_right" => Some("prog-label-h2-right"),
+        "stick_h2_down" => Some("prog-label-h2-down"),
+        "stick_h2_left" => Some("prog-label-h2-left"),
+        "stick_trigger" => Some("prog-label-trigger"),
+        "stick_btn_c" => Some("prog-label-btn-c"),
+        "stick_pinkie" => Some("prog-label-pinkie"),
+        "stick_btn_d" => Some("prog-label-btn-d"),
+        "thr_scroll_fwd" => Some("prog-label-scroll-fwd"),
+        "thr_scroll_bck" => Some("prog-label-scroll-bck"),
+        "thr_k1_up" => Some("prog-label-k1-up"),
+        "thr_k1_down" => Some("prog-label-k1-down"),
+        "thr_btn_i" => Some("prog-label-btn-i"),
+        "thr_btn_h" => Some("prog-label-btn-h"),
+        "thr_sld" => Some("prog-label-sld"),
+        "thr_btn_e" => Some("prog-label-btn-e"),
+        "thr_ministick_push" => Some("prog-label-ministick-push"),
+        "thr_rty_f_push" => Some("prog-label-rty-f-push"),
+        "thr_rty_g_push" => Some("prog-label-rty-g-push"),
+        "thr_h3_up" => Some("prog-label-h3-up"),
+        "thr_h3_right" => Some("prog-label-h3-right"),
+        "thr_h3_down" => Some("prog-label-h3-down"),
+        "thr_h3_left" => Some("prog-label-h3-left"),
+        "thr_h4_up" => Some("prog-label-h4-up"),
+        "thr_h4_right" => Some("prog-label-h4-right"),
+        "thr_h4_down" => Some("prog-label-h4-down"),
+        "thr_h4_left" => Some("prog-label-h4-left"),
+        "thr_sw_13" => Some("prog-label-sw13"),
+        "thr_sw_14" => Some("prog-label-sw14"),
+        "thr_sw_11" => Some("prog-label-sw11"),
+        "thr_sw_12" => Some("prog-label-sw12"),
+        "thr_sw_9" => Some("prog-label-sw9"),
+        "thr_sw_10" => Some("prog-label-sw10"),
+        "thr_sw_7" => Some("prog-label-sw7"),
+        "thr_sw_8" => Some("prog-label-sw8"),
+        "thr_sw_1" => Some("prog-label-sw1"),
+        "thr_sw_2" => Some("prog-label-sw2"),
+        "thr_sw_3" => Some("prog-label-sw3"),
+        "thr_sw_4" => Some("prog-label-sw4"),
+        "thr_sw_5" => Some("prog-label-sw5"),
+        "thr_sw_6" => Some("prog-label-sw6"),
+        _ => None,
+    }
+}
+
+/// Resuelve el nombre amigable localizado de un botón para un idioma explícito,
+/// eliminando aclaraciones entre paréntesis.
+pub fn localized_button_label(id: &str, lang: crate::Language, fallback: &str) -> String {
+    let raw = button_label_i18n_key(id)
+        .map(|k| crate::i18n::tr_for(lang, k))
+        .unwrap_or_else(|| fallback.to_string());
+    strip_parentheticals(&raw)
+}
+
 // ---------------------------------------------------------------------------
 // Celdas y perfiles de programación
 // ---------------------------------------------------------------------------
@@ -2477,6 +2544,38 @@ keys = ["Space"]
         assert_eq!(
             super::strip_parentheticals("Sin paréntesis"),
             "Sin paréntesis"
+        );
+    }
+
+    #[test]
+    fn all_buttons_have_localized_labels_in_es_and_en() {
+        let all = all_button_descriptors();
+        assert_eq!(all.len(), 51);
+        for desc in &all {
+            let key = super::button_label_i18n_key(&desc.id)
+                .unwrap_or_else(|| panic!("falta clave i18n para '{}'", desc.id));
+            let es = super::localized_button_label(&desc.id, crate::Language::EsEs, desc.label);
+            let en = super::localized_button_label(&desc.id, crate::Language::EnUs, desc.label);
+            assert_ne!(es, key, "traducción ES faltante para {}", desc.id);
+            assert_ne!(en, key, "traducción EN faltante para {}", desc.id);
+            assert!(!es.is_empty());
+            assert!(!en.is_empty());
+        }
+        assert_eq!(
+            super::localized_button_label("stick_btn_d", crate::Language::EsEs, "fallback"),
+            "Botón D"
+        );
+        assert_eq!(
+            super::localized_button_label("stick_btn_d", crate::Language::EnUs, "fallback"),
+            "Button D"
+        );
+        assert_eq!(
+            super::localized_button_label("thr_ministick_push", crate::Language::EsEs, "fallback"),
+            "Minipalanca push"
+        );
+        assert_eq!(
+            super::localized_button_label("thr_ministick_push", crate::Language::EnUs, "fallback"),
+            "Ministick push"
         );
     }
 

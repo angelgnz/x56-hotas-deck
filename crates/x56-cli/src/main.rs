@@ -14,7 +14,7 @@ use x56_core::{
     ModeSlot, NativeBindingError, ProfileManager, ProgrammingProfile, TargetDevice, X56Descriptor,
     X56Manager,
 };
-use x56_report::{ReportFormat, ReportLanguage, ReportOptions};
+use x56_report::{ButtonLabelStyle, ReportFormat, ReportLanguage, ReportOptions};
 
 #[derive(Parser)]
 #[command(
@@ -485,6 +485,22 @@ impl From<ReportLanguageArg> for ReportLanguage {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
+enum ReportButtonLabelsArg {
+    Friendly,
+    #[value(name = "id", alias = "technical")]
+    Id,
+}
+
+impl From<ReportButtonLabelsArg> for ButtonLabelStyle {
+    fn from(style: ReportButtonLabelsArg) -> Self {
+        match style {
+            ReportButtonLabelsArg::Friendly => ButtonLabelStyle::Friendly,
+            ReportButtonLabelsArg::Id => ButtonLabelStyle::TechnicalId,
+        }
+    }
+}
+
 #[derive(Args)]
 struct ReportArgs {
     /// Ruta del perfil .toml con las asignaciones
@@ -510,6 +526,10 @@ struct ReportArgs {
     /// Modo único a incluir: m1, m2 o s1 (por defecto: todos)
     #[arg(short, long, ignore_case = true)]
     mode: Option<CliModeSlot>,
+
+    /// Formato de la columna Botón: friendly (nombre localizado) o id (ID técnico) (por defecto: friendly)
+    #[arg(long = "button-labels", value_enum, default_value_t = ReportButtonLabelsArg::Friendly)]
+    button_labels: ReportButtonLabelsArg,
 
     /// Salida en formato JSON con la lista de archivos generados
     #[arg(long)]
@@ -2920,6 +2940,7 @@ fn handle_report(args: ReportArgs) -> ExitCode {
         game,
         language: args.language.into(),
         mode: args.mode.map(Into::into),
+        button_labels: args.button_labels.into(),
     };
     let format: ReportFormat = args.format.into();
 
@@ -3789,6 +3810,50 @@ mod tests {
             "m2",
         ])
         .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "report",
+            "--profile",
+            "p.toml",
+            "--output",
+            "r.pdf",
+            "--button-labels",
+            "friendly",
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "report",
+            "--profile",
+            "p.toml",
+            "--output",
+            "r.pdf",
+            "--button-labels",
+            "id",
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "report",
+            "--profile",
+            "p.toml",
+            "--output",
+            "r.pdf",
+            "--button-labels",
+            "technical",
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "report",
+            "--profile",
+            "p.toml",
+            "--output",
+            "r.pdf",
+            "--button-labels",
+            "both",
+        ])
+        .is_err());
         // `--format` inválido.
         assert!(Cli::try_parse_from([
             "x56",
@@ -3847,6 +3912,7 @@ mod tests {
             output: pdf_out.clone(),
             language: ReportLanguageArg::Es,
             mode: None,
+            button_labels: ReportButtonLabelsArg::Friendly,
             json: false,
         };
         assert_eq!(handle_report(pdf_args), ExitCode::SUCCESS);
@@ -3861,6 +3927,7 @@ mod tests {
             output: png_out.clone(),
             language: ReportLanguageArg::Es,
             mode: Some(CliModeSlot::M1),
+            button_labels: ReportButtonLabelsArg::Friendly,
             json: false,
         };
         assert_eq!(handle_report(png_args), ExitCode::SUCCESS);
@@ -3876,6 +3943,7 @@ mod tests {
             output: svg_out.clone(),
             language: ReportLanguageArg::Es,
             mode: None,
+            button_labels: ReportButtonLabelsArg::Friendly,
             json: true,
         };
         assert_eq!(handle_report(svg_args), ExitCode::SUCCESS);
@@ -3884,6 +3952,24 @@ mod tests {
         // La tabla de nativos (con LandingGearToggle) va en la página 2, tras la portada.
         let native_svg = std::fs::read_to_string(dir.join("reporte-p2.svg")).unwrap();
         assert!(native_svg.contains("LandingGearToggle"));
+        assert!(native_svg.contains("Switch 3 arriba"));
+        assert!(!native_svg.contains("thr_sw_3"));
+
+        let svg_id_out = dir.join("reporte_id.svg");
+        let svg_id_args = ReportArgs {
+            profile: profile_path.clone(),
+            game: None,
+            format: ReportFormatArg::Svg,
+            output: svg_id_out,
+            language: ReportLanguageArg::Es,
+            mode: None,
+            button_labels: ReportButtonLabelsArg::Id,
+            json: false,
+        };
+        assert_eq!(handle_report(svg_id_args), ExitCode::SUCCESS);
+        let native_id_svg = std::fs::read_to_string(dir.join("reporte_id-p2.svg")).unwrap();
+        assert!(native_id_svg.contains("thr_sw_3"));
+        assert!(!native_id_svg.contains("Switch 3 arriba"));
 
         // Error: perfil inexistente.
         let bad_args = ReportArgs {
@@ -3893,6 +3979,7 @@ mod tests {
             output: dir.join("x.pdf"),
             language: ReportLanguageArg::Es,
             mode: None,
+            button_labels: ReportButtonLabelsArg::Friendly,
             json: false,
         };
         assert_eq!(handle_report(bad_args), ExitCode::FAILURE);

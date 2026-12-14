@@ -501,6 +501,12 @@ prog-profile-synced = Profile synced and uinput ready
 # Printable Report Export (PDF/PNG/SVG)
 prog-report-export = Export report
 prog-report-export-tooltip = Generate a printable report (PDF/PNG/SVG) of the active profile assignments.
+prog-report-labels-title = Button column format
+prog-report-labels-friendly = Friendly
+prog-report-labels-technical = Technical ID
+prog-report-labels-friendly-hint = Shows localized names (e.g. "Button D")
+prog-report-labels-technical-hint = Shows profile identifiers (e.g. "stick_btn_d")
+prog-report-export-confirm = Save report…
 report-dialog-title = Export report
 report-exported = Report exported: { $count } file(s) — { $list }
 report-export-error = Error exporting report: { $err }
@@ -589,6 +595,7 @@ prog-label-sw3 = Switch 3 up
 prog-label-sw4 = Switch 4 down
 prog-label-sw5 = Switch 5 up
 prog-label-sw6 = Switch 6 down
+prog-label-ministick-push = Ministick push (thumb)
 
 # Hall Calibration Tab
 cal-title = Hall sensor neutral calibration

@@ -611,6 +611,7 @@ impl X56App {
             game,
             language,
             mode: None,
+            button_labels: self.programming_tab.report_button_labels,
         };
         match x56_report::export_report(&profile, &opts, format, path) {
             Ok(out) => {

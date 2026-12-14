@@ -157,6 +157,19 @@ impl I18n {
         self.tr_with_args(id, &[])
     }
 
+    /// Translates a message key for an explicit language, falling back to English, then to the key itself.
+    pub fn tr_for(&self, lang: Language, id: &str) -> String {
+        if let Some(res) = self.format_bundle(lang, id, None) {
+            return res;
+        }
+        if lang != Language::EnUs {
+            if let Some(res) = self.format_bundle(Language::EnUs, id, None) {
+                return res;
+            }
+        }
+        id.to_string()
+    }
+
     /// Translates a message key with formatted dynamic arguments.
     pub fn tr_with_args(&self, id: &str, args: &[(&str, &str)]) -> String {
         let lang = self.current_language();
@@ -233,6 +246,12 @@ pub fn tr(id: &str) -> String {
     global().tr(id)
 }
 
+/// Translates a message ID for an explicit language using the global localization manager.
+#[inline]
+pub fn tr_for(lang: Language, id: &str) -> String {
+    global().tr_for(lang, id)
+}
+
 /// Translates a message ID with dynamic arguments using the global localization manager.
 #[inline]
 pub fn tr_with_args(id: &str, args: &[(&str, &str)]) -> String {
@@ -302,6 +321,18 @@ mod tests {
 
         // 3. Fallback for non-existent key returns key itself
         assert_eq!(i18n.tr("non-existent-key-123"), "non-existent-key-123");
+
+        // 4. Explicit language lookup ignores current active language
+        i18n.set_language(Language::EsEs);
+        assert_eq!(
+            i18n.tr_for(Language::EnUs, "prog-label-btn-d"),
+            "Button D (pinkie)"
+        );
+        i18n.set_language(Language::EnUs);
+        assert_eq!(
+            i18n.tr_for(Language::EsEs, "prog-label-btn-d"),
+            "Botón D (meñique)"
+        );
     }
 
     #[test]
