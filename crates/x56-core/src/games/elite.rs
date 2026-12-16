@@ -1317,8 +1317,30 @@ impl BindsDocument {
         &mut self,
         button_id: &str,
     ) -> Result<usize, EliteError> {
+        self.clear_joystick_bindings_matching(button_id, None)
+    }
+
+    /// Limpia enlaces nativos de `button_id` únicamente en los contextos de `contexts`.
+    fn clear_joystick_bindings_for_button_in_contexts(
+        &mut self,
+        button_id: &str,
+        contexts: &HashSet<EdActionContext>,
+    ) -> Result<usize, EliteError> {
+        self.clear_joystick_bindings_matching(button_id, Some(contexts))
+    }
+
+    fn clear_joystick_bindings_matching(
+        &mut self,
+        button_id: &str,
+        contexts: Option<&HashSet<EdActionContext>>,
+    ) -> Result<usize, EliteError> {
         let mut targets: Vec<(String, bool)> = Vec::new();
         for (action, binding) in &self.actions {
+            if let Some(allowed) = contexts {
+                if !allowed.contains(&ed_action_context(action)) {
+                    continue;
+                }
+            }
             if binding
                 .primary
                 .as_ref()
@@ -1346,6 +1368,78 @@ impl BindsDocument {
             }
         }
         Ok(cleared)
+    }
+}
+
+/// Contextos de entrada mutuamente exclusivos en Elite Dangerous.
+///
+/// Un mismo botón físico (p. ej. `Joy_1` en el gatillo) puede compartirse sin conflicto
+/// entre vuelo, menús UI, mapa galáctico, FSS, cámara libre o SRV.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum EdActionContext {
+    ShipFlight,
+    UiMenu,
+    GalaxyMap,
+    FreeCamera,
+    Store,
+    ExplorationScanner,
+    Buggy,
+    MultiCrew,
+    OnFoot,
+}
+
+fn ed_action_context(action: &str) -> EdActionContext {
+    if action.starts_with("UI_")
+        || matches!(
+            action,
+            "CycleNextPanel" | "CyclePreviousPanel" | "CycleNextPage" | "CyclePreviousPage"
+        )
+    {
+        EdActionContext::UiMenu
+    } else if action.starts_with("Cam") || action == "GalaxyMapHome" {
+        EdActionContext::GalaxyMap
+    } else if action.starts_with("FreeCam")
+        || action.starts_with("VanityCamera")
+        || action.starts_with("MoveFreeCam")
+        || action.starts_with("FixCamera")
+        || action.ends_with("FreeCam")
+        || matches!(
+            action,
+            "ToggleFreeCam"
+                | "ToggleAdvanceMode"
+                | "QuitCamera"
+                | "ToggleRotationLock"
+                | "PitchCameraUp"
+                | "PitchCameraDown"
+                | "YawCameraLeft"
+                | "YawCameraRight"
+                | "RollCameraLeft"
+                | "RollCameraRight"
+        )
+    {
+        EdActionContext::FreeCamera
+    } else if action.starts_with("Store") {
+        EdActionContext::Store
+    } else if (action.starts_with("ExplorationFSS") && action != "ExplorationFSSEnter")
+        || action.starts_with("ExplorationSAA")
+    {
+        EdActionContext::ExplorationScanner
+    } else if action.contains("Buggy")
+        || matches!(
+            action,
+            "ToggleDriveAssist" | "VerticalThrustersButton" | "RecallDismissShip"
+        )
+    {
+        EdActionContext::Buggy
+    } else if action.starts_with("MultiCrew") {
+        EdActionContext::MultiCrew
+    } else if action.contains("Humanoid")
+        || action.contains("PlacementCam")
+        || matches!(action, "PlaceSettlement" | "ExitSettlementPlacementCamera")
+    {
+        EdActionContext::OnFoot
+    } else {
+        EdActionContext::ShipFlight
     }
 }
 
@@ -2069,8 +2163,11 @@ pub fn export_profile_to_binds(
             let device = ed_device_kind(default_device)
                 .map(|kind| template.infer_ed_device_name(kind))
                 .unwrap_or_else(|| default_device.to_string());
-            // Elimina acciones nativas antiguas de este botón antes de escribir el perfil.
-            doc.clear_joystick_bindings_for_button(&button_id)?;
+            // Elimina acciones antiguas de este botón solo en los contextos que reasigna el perfil,
+            // preservando otros contextos de la plantilla (p. ej. UI_*, GalaxyMap, FSS, cámara).
+            let active_contexts: HashSet<EdActionContext> =
+                actions.iter().map(|a| ed_action_context(a)).collect();
+            doc.clear_joystick_bindings_for_button_in_contexts(&button_id, &active_contexts)?;
             for action in &actions {
                 doc.set_action_primary_joystick(action, &device, &key)?;
                 claimed_native_actions.insert(action.clone());
@@ -3678,5 +3775,144 @@ mod tests {
             .action_catalog()
             .expect("ED action catalog second call");
         assert_eq!(catalog, second);
+    }
+
+    #[test]
+    fn export_native_button_preserves_other_contexts_from_template() {
+        let xml = r#"<Root PresetName="ContextsTest" MajorVersion="4" MinorVersion="2" KeyboardLayout="en-US">
+  <PrimaryFire>
+    <Primary Device="{NoDevice}" Key="" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </PrimaryFire>
+  <StaleFlightAction>
+    <Primary Device="SaitekX56Joystick" Key="Joy_1" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </StaleFlightAction>
+  <UI_Select>
+    <Primary Device="SaitekX56Joystick" Key="Joy_1" />
+    <Secondary Device="Keyboard" Key="Key_Space" />
+  </UI_Select>
+  <ExplorationFSSZoomIn>
+    <Primary Device="SaitekX56Joystick" Key="Joy_1" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </ExplorationFSSZoomIn>
+  <HeadLookReset>
+    <Primary Device="{NoDevice}" Key="" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </HeadLookReset>
+  <CamTranslateZHold>
+    <Primary Device="SaitekX56Throttle" Key="Joy_32" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </CamTranslateZHold>
+</Root>"#;
+        let template = BindsDocument::parse(xml).expect("parse template");
+
+        let mut prof = FullProfile::new("Preserve Contexts");
+        let prog = prof.programming.get_or_insert_with(Default::default);
+        prog.set_binding_mode("stick_trigger", BindingMode::Joystick);
+        prog.set_cell(
+            ModeSlot::M1,
+            native_cell("stick_trigger", &["PrimaryFire"], &[]),
+        );
+        prog.set_binding_mode("thr_ministick_push", BindingMode::Joystick);
+        prog.set_cell(
+            ModeSlot::M1,
+            native_cell("thr_ministick_push", &["HeadLookReset"], &[]),
+        );
+
+        let (doc, _) = export_profile_to_binds(&prof, &template, &EliteExportOptions::default())
+            .expect("export");
+
+        // Misma categoría (`ShipFlight`) no declarada en el perfil -> se limpia.
+        let stale = doc.actions.get("StaleFlightAction").unwrap();
+        assert!(stale.primary.as_ref().is_some_and(BindingSlot::is_empty));
+
+        // Contextos distintos (`UiMenu`, `ExplorationScanner`, `GalaxyMap`) -> se preservan.
+        let ui_select = doc.actions.get("UI_Select").unwrap();
+        assert_eq!(
+            ui_select
+                .primary
+                .as_ref()
+                .and_then(BindingSlot::as_x56_button_id)
+                .as_deref(),
+            Some("stick_trigger")
+        );
+        assert_eq!(
+            ui_select
+                .secondary
+                .as_ref()
+                .and_then(BindingSlot::as_keyboard_chord)
+                .map(|c| c.display_string()),
+            Some("Space".to_string())
+        );
+
+        let fss_zoom = doc.actions.get("ExplorationFSSZoomIn").unwrap();
+        assert_eq!(
+            fss_zoom
+                .primary
+                .as_ref()
+                .and_then(BindingSlot::as_x56_button_id)
+                .as_deref(),
+            Some("stick_trigger")
+        );
+
+        let cam_z = doc.actions.get("CamTranslateZHold").unwrap();
+        assert_eq!(
+            cam_z
+                .primary
+                .as_ref()
+                .and_then(BindingSlot::as_x56_button_id)
+                .as_deref(),
+            Some("thr_ministick_push")
+        );
+    }
+
+    #[test]
+    fn hybrid_profile_exports_ui_select_and_ui_back_on_trigger_and_btn_a() {
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let toml_path = manifest_dir
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("elite_dangerous_native_hybrid.toml");
+        let prof = FullProfile::load_from_file(&toml_path).expect("load hybrid profile");
+        let template = BindsDocument::builtin_template().expect("builtin template");
+
+        let (doc, _) = export_profile_to_binds(&prof, &template, &EliteExportOptions::default())
+            .expect("export hybrid profile");
+
+        assert_eq!(
+            doc.actions
+                .get("UI_Select")
+                .and_then(|b| b.primary.as_ref())
+                .and_then(BindingSlot::as_x56_button_id)
+                .as_deref(),
+            Some("stick_trigger")
+        );
+        assert_eq!(
+            doc.actions
+                .get("UI_Back")
+                .and_then(|b| b.primary.as_ref())
+                .and_then(BindingSlot::as_x56_button_id)
+                .as_deref(),
+            Some("stick_btn_a")
+        );
+
+        let audit = audit_profile_against_binds(&prof, &doc);
+        assert!(
+            audit.interface0_conflicts.is_empty(),
+            "sin conflictos Interfaz 0: {:?}",
+            audit.interface0_conflicts
+        );
+        assert!(
+            audit.mismatched_ed_actions.is_empty(),
+            "sin desajustes en acciones nativas: {:?}",
+            audit.mismatched_ed_actions
+        );
+        assert!(
+            audit.native_binding_errors.is_empty(),
+            "sin errores de binding nativo: {:?}",
+            audit.native_binding_errors
+        );
     }
 }
