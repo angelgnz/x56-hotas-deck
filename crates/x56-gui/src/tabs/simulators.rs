@@ -8,11 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use eframe::egui::{self, CornerRadius, RichText, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, RichText, Sense, Stroke, Ui, Vec2};
 use x56_core::{
-    adapter_for, all_game_descriptors, t, FullProfile, GameAuditReport, GameDescriptor, GameError,
-    GameExportOptions, GameExportReport, GameId, GameImportOptions, GameImportReport,
-    GameInstallation, ImportMode, ModeSlot,
+    adapter_for, all_game_descriptors, detect_edhm_installed, detect_graphics_installations,
+    format_rgb_hex, graphics_dir_from_bindings_dir, inspect_graphics_dir, reset_hud_override, t,
+    write_hud_override, EliteError, EliteGraphicsInstallation, EliteHudMatrix, EliteHudWriteReport,
+    FullProfile, GameAuditReport, GameDescriptor, GameError, GameExportOptions, GameExportReport,
+    GameId, GameImportOptions, GameImportReport, GameInstallation, ImportMode, ModeSlot, RgbColor,
+    DEFAULT_HUD_ORANGE, ELITE_HUD_PRESETS, GRAPHICS_OVERRIDE_FILE_NAME, MATRIX_MAX, MATRIX_MIN,
 };
 
 use crate::icons;
@@ -26,6 +29,31 @@ use crate::theme::{
 enum SimDialogMode {
     PickFile,
     SaveExport,
+    SaveHudXml,
+}
+
+fn wrapped_path_or_text_label(
+    ui: &mut Ui,
+    text: &str,
+    color: Color32,
+    font_id: FontId,
+) -> egui::Response {
+    let max_w = ui.available_width().max(60.0);
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), font_id, color, max_w);
+    job.wrap.break_anywhere = true;
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    ui.label(galley)
+}
+
+/// Estado aislado de la tarjeta de color del HUD de Elite Dangerous (`GraphicsConfigurationOverride.xml`).
+#[derive(Debug, Clone, Default)]
+pub struct EliteHudUiState {
+    pub matrix: EliteHudMatrix,
+    pub graphics_dir: Option<PathBuf>,
+    pub override_exists: bool,
+    pub edhm_detected: bool,
+    pub busy: bool,
+    pub status_message: Option<(String, bool)>,
 }
 
 /// Estado aislado por simulador para evitar filtraciones al cambiar entre juegos.
@@ -104,6 +132,12 @@ enum WorkerResult {
             GameError,
         >,
     },
+    EliteHudLoaded(Option<EliteGraphicsInstallation>),
+    EliteHudWritten {
+        result: Result<EliteHudWriteReport, EliteError>,
+        is_reset: bool,
+        is_export: bool,
+    },
 }
 
 /// Acción devuelta por [`SimulatorsTab::ui`] o [`SimulatorsTab::poll_background`] hacia [`crate::app::X56App`].
@@ -122,12 +156,17 @@ pub enum SimulatorsAction {
         message: String,
         is_error: bool,
     },
+    SyncX56LedsFromHud {
+        color: RgbColor,
+        message: String,
+    },
 }
 
 pub struct SimulatorsTab {
     pub selected_game: GameId,
     pub installations_by_game: BTreeMap<GameId, Vec<GameInstallation>>,
     pub states: BTreeMap<GameId, GameTabState>,
+    pub elite_hud: EliteHudUiState,
     initial_detect_pending: bool,
     refreshing_all: bool,
     busy_games: BTreeSet<GameId>,
@@ -158,6 +197,7 @@ impl SimulatorsTab {
             selected_game: GameId::EliteDangerous,
             installations_by_game: BTreeMap::new(),
             states: BTreeMap::new(),
+            elite_hud: EliteHudUiState::default(),
             initial_detect_pending: false,
             refreshing_all: false,
             busy_games: BTreeSet::new(),
@@ -206,7 +246,70 @@ impl SimulatorsTab {
                     found_map.insert(desc.id, found);
                 }
             }
+            let elite_gfx = detect_graphics_installations()
+                .into_iter()
+                .next()
+                .or_else(|| {
+                    let edhm = detect_edhm_installed();
+                    found_map
+                        .get(&GameId::EliteDangerous)
+                        .and_then(|v| v.first())
+                        .and_then(|inst| graphics_dir_from_bindings_dir(&inst.config_dir))
+                        .map(|gfx| inspect_graphics_dir(&gfx, "Proton", edhm))
+                });
             let _ = tx.send(WorkerResult::DetectAll(found_map));
+            let _ = tx.send(WorkerResult::EliteHudLoaded(elite_gfx));
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_inspect_elite_hud(
+        &mut self,
+        bindings_dir: PathBuf,
+        runtime_tag: String,
+        ctx: egui::Context,
+    ) {
+        let Some(gfx_dir) = graphics_dir_from_bindings_dir(&bindings_dir) else {
+            return;
+        };
+        let tx = self.worker_tx.clone();
+        self.elite_hud.busy = true;
+        std::thread::spawn(move || {
+            let edhm = detect_edhm_installed();
+            let inst = inspect_graphics_dir(&gfx_dir, &runtime_tag, edhm);
+            let _ = tx.send(WorkerResult::EliteHudLoaded(Some(inst)));
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_write_elite_hud(
+        &mut self,
+        dest: PathBuf,
+        matrix: EliteHudMatrix,
+        is_reset: bool,
+        is_export: bool,
+        ctx: egui::Context,
+    ) {
+        if self.elite_hud.busy {
+            return;
+        }
+        let create_backup = self
+            .states
+            .get(&GameId::EliteDangerous)
+            .is_none_or(|s| s.create_backup);
+        self.elite_hud.busy = true;
+        let tx = self.worker_tx.clone();
+        std::thread::spawn(move || {
+            let result = if is_reset {
+                reset_hud_override(&dest, create_backup)
+            } else {
+                write_hud_override(&dest, matrix, create_backup)
+            };
+            let _ = tx.send(WorkerResult::EliteHudWritten {
+                result,
+                is_reset,
+                is_export,
+            });
             ctx.request_repaint();
         });
     }
@@ -417,23 +520,32 @@ impl SimulatorsTab {
 
     fn spawn_dialog(&mut self, mode: SimDialogMode, desc: &GameDescriptor, ctx: egui::Context) {
         let game = desc.id;
-        if self.dialog_rx.is_some() || self.is_game_busy(game) {
+        if self.dialog_rx.is_some()
+            || self.is_game_busy(game)
+            || (mode == SimDialogMode::SaveHudXml && self.elite_hud.busy)
+        {
             return;
         }
-        let exts: Vec<String> = desc
-            .capabilities
-            .file_extensions
-            .iter()
-            .map(|e| (*e).to_string())
-            .collect();
-        let start_dir = self
-            .selected_file_for(game)
-            .as_ref()
-            .and_then(|p| p.parent().map(PathBuf::from))
-            .or_else(|| {
-                self.resolve_target_installation(game)
-                    .map(|i| i.config_dir.clone())
-            });
+        let exts: Vec<String> = if mode == SimDialogMode::SaveHudXml {
+            vec!["xml".to_string()]
+        } else {
+            desc.capabilities
+                .file_extensions
+                .iter()
+                .map(|e| (*e).to_string())
+                .collect()
+        };
+        let start_dir = if mode == SimDialogMode::SaveHudXml {
+            self.elite_hud.graphics_dir.clone()
+        } else {
+            self.selected_file_for(game)
+                .as_ref()
+                .and_then(|p| p.parent().map(PathBuf::from))
+                .or_else(|| {
+                    self.resolve_target_installation(game)
+                        .map(|i| i.config_dir.clone())
+                })
+        };
 
         let adapter = adapter_for(game);
         let base_name = self
@@ -442,7 +554,11 @@ impl SimulatorsTab {
             .map(|s| s.preset_name_input.trim())
             .filter(|s| !s.is_empty())
             .unwrap_or("X56DeckCustom");
-        let default_file = adapter.default_export_file_name(base_name);
+        let default_file = if mode == SimDialogMode::SaveHudXml {
+            GRAPHICS_OVERRIDE_FILE_NAME.to_string()
+        } else {
+            adapter.default_export_file_name(base_name)
+        };
 
         let (tx, rx) = mpsc::channel();
         self.dialog_rx = Some(rx);
@@ -468,6 +584,10 @@ impl SimulatorsTab {
                 }
                 SimDialogMode::SaveExport => dialog
                     .set_title(t!("sim-dialog-save-title"))
+                    .set_file_name(&default_file)
+                    .save_file(),
+                SimDialogMode::SaveHudXml => dialog
+                    .set_title(t!("elite-hud-dialog-save-title"))
                     .set_file_name(&default_file)
                     .save_file(),
             };
@@ -535,6 +655,20 @@ impl SimulatorsTab {
                                     dest: final_path,
                                 },
                             ));
+                        }
+                        SimDialogMode::SaveHudXml => {
+                            let final_path = if path.extension().is_some() {
+                                path
+                            } else {
+                                path.with_extension("xml")
+                            };
+                            self.spawn_write_elite_hud(
+                                final_path,
+                                self.elite_hud.matrix,
+                                false,
+                                true,
+                                ctx.clone(),
+                            );
                         }
                     }
                 }
@@ -748,13 +882,72 @@ impl SimulatorsTab {
                         }
                     }
                 }
+                WorkerResult::EliteHudLoaded(inst_opt) => {
+                    self.elite_hud.busy = false;
+                    if let Some(inst) = inst_opt {
+                        self.elite_hud.graphics_dir = Some(inst.graphics_dir);
+                        self.elite_hud.override_exists = inst.override_exists;
+                        self.elite_hud.edhm_detected = inst.edhm_detected;
+                        if let Some(matrix) = inst.current_matrix {
+                            self.elite_hud.matrix = matrix;
+                        }
+                    } else {
+                        self.elite_hud.graphics_dir = None;
+                        self.elite_hud.override_exists = false;
+                    }
+                }
+                WorkerResult::EliteHudWritten {
+                    result,
+                    is_reset,
+                    is_export,
+                } => {
+                    self.elite_hud.busy = false;
+                    match result {
+                        Ok(report) => {
+                            self.elite_hud.edhm_detected = report.edhm_detected;
+                            if !is_export {
+                                self.elite_hud.override_exists = true;
+                            }
+                            if is_reset {
+                                self.elite_hud.matrix = report.matrix;
+                            }
+                            let path_s = report.override_path.display().to_string();
+                            let msg = if is_export {
+                                t!("elite-hud-status-exported", "path" => &path_s)
+                            } else if is_reset {
+                                t!("elite-hud-status-reset", "path" => &path_s)
+                            } else {
+                                t!("elite-hud-status-applied", "path" => &path_s)
+                            };
+                            self.elite_hud.status_message = Some((msg.clone(), false));
+                            actions.push(SimulatorsAction::BannerMessage {
+                                message: msg,
+                                is_error: false,
+                            });
+                        }
+                        Err(err) => {
+                            let err_s = err.to_string();
+                            let msg = t!("elite-hud-status-err", "err" => &err_s);
+                            self.elite_hud.status_message = Some((msg.clone(), true));
+                            actions.push(SimulatorsAction::BannerMessage {
+                                message: msg,
+                                is_error: true,
+                            });
+                        }
+                    }
+                }
             }
         }
 
         actions
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, target_game: Option<&str>) -> SimulatorsAction {
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        target_game: Option<&str>,
+        active_led_color: Option<RgbColor>,
+    ) -> SimulatorsAction {
         let mut action = SimulatorsAction::None;
         let descriptors = all_game_descriptors();
         let avail_w = ui.available_width();
@@ -771,12 +964,17 @@ impl SimulatorsTab {
                     },
                 );
                 ui.add_space(SPACE_MD);
-                let detail_w = (ui.available_width()).max(320.0);
+                let detail_w = ui.available_width().max(1.0);
                 ui.allocate_ui_with_layout(
                     Vec2::new(detail_w, ui.available_height()),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
-                        let inner = self.render_detail_panel(ui, &descriptors, target_game);
+                        let inner = self.render_detail_panel(
+                            ui,
+                            &descriptors,
+                            target_game,
+                            active_led_color,
+                        );
                         if !matches!(inner, SimulatorsAction::None) {
                             action = inner;
                         }
@@ -786,7 +984,7 @@ impl SimulatorsTab {
         } else {
             self.render_master_list(ui, &descriptors, target_game, true);
             ui.add_space(SPACE_MD);
-            let inner = self.render_detail_panel(ui, &descriptors, target_game);
+            let inner = self.render_detail_panel(ui, &descriptors, target_game, active_led_color);
             if !matches!(inner, SimulatorsAction::None) {
                 action = inner;
             }
@@ -803,7 +1001,7 @@ impl SimulatorsTab {
         is_narrow: bool,
     ) {
         theme::card_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            ui.set_width(ui.available_width().max(1.0));
             ui.horizontal(|ui| {
                 theme::section_heading(ui, &t!("sim-master-title"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -897,7 +1095,7 @@ impl SimulatorsTab {
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 
         if ui.is_rect_visible(rect) {
-            let painter = ui.painter();
+            let painter = ui.painter_at(rect);
             let fill = if is_selected {
                 COLOR_SURFACE_HIGH
             } else if resp.hovered() {
@@ -986,6 +1184,7 @@ impl SimulatorsTab {
         ui: &mut Ui,
         descriptors: &[GameDescriptor],
         target_game: Option<&str>,
+        active_led_color: Option<RgbColor>,
     ) -> SimulatorsAction {
         let Some(desc) = descriptors
             .iter()
@@ -1003,8 +1202,11 @@ impl SimulatorsTab {
             .id_salt(("sim_detail_scroll", desc.slug))
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let inner_scroll_w = ui.available_width().max(1.0);
+                ui.set_max_width(inner_scroll_w);
                 theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
+                    let card_w = ui.available_width().max(1.0);
+                    ui.set_width(card_w);
 
                     let installations = self
                         .installations_by_game
@@ -1054,10 +1256,11 @@ impl SimulatorsTab {
 
                     ui.add_space(SPACE_XS);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(desc.platform_hint)
-                                .color(COLOR_TEXT_MUTED)
-                                .size(FONT_SMALL),
+                        wrapped_path_or_text_label(
+                            ui,
+                            desc.platform_hint,
+                            COLOR_TEXT_MUTED,
+                            FontId::proportional(FONT_SMALL),
                         );
                         if is_profile_target {
                             ui.label(
@@ -1080,28 +1283,34 @@ impl SimulatorsTab {
 
                     if !desc.capabilities.implemented {
                         theme::inset_well_frame().show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
+                            ui.set_width(ui.available_width().max(1.0));
                             ui.label(
                                 RichText::new(t!("sim-coming-soon-title"))
                                     .color(COLOR_WARNING)
                                     .size(FONT_BODY),
                             );
                             ui.add_space(SPACE_XS);
-                            ui.label(
-                                RichText::new(t!(
-                                    "sim-coming-soon-desc",
-                                    "format" => desc.native_format,
-                                    "platform" => desc.platform_hint
-                                ))
-                                .color(COLOR_TEXT_SECONDARY)
-                                .size(FONT_META),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(t!(
+                                        "sim-coming-soon-desc",
+                                        "format" => desc.native_format,
+                                        "platform" => desc.platform_hint
+                                    ))
+                                    .color(COLOR_TEXT_SECONDARY)
+                                    .size(FONT_META),
+                                )
+                                .wrap(),
                             );
                             if desc.capabilities.supports_sub_target {
                                 ui.add_space(SPACE_XS);
-                                ui.label(
-                                    RichText::new(t!("sim-coming-soon-subtarget"))
-                                        .color(COLOR_TEXT_MUTED)
-                                        .size(FONT_SMALL),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(t!("sim-coming-soon-subtarget"))
+                                            .color(COLOR_TEXT_MUTED)
+                                            .size(FONT_SMALL),
+                                    )
+                                    .wrap(),
                                 );
                             }
                         });
@@ -1110,60 +1319,13 @@ impl SimulatorsTab {
 
                     // Bloque 1: Instalación y archivo activo / plantilla
                     let mut browse_clicked = false;
+                    let mut inspect_elite_inst: Option<(PathBuf, String)> = None;
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(t!("sim-config-dir-label"))
                                 .color(COLOR_TEXT_SECONDARY)
                                 .size(FONT_META),
                         );
-                        if installations.len() > 1 {
-                            let state = self.states.entry(desc.id).or_default();
-                            if state.selected_installation_idx >= installations.len() {
-                                state.selected_installation_idx = 0;
-                            }
-                            let cur_idx = state.selected_installation_idx;
-                            let selected_inst_label = format!(
-                                "{} ({})",
-                                installations[cur_idx].config_dir.display(),
-                                installations[cur_idx].runtime_tag
-                            );
-                            egui::ComboBox::from_id_salt(("sim_install_combo", desc.slug))
-                                .selected_text(selected_inst_label)
-                                .width(ui.available_width().min(360.0))
-                                .show_ui(ui, |ui| {
-                                    for (idx, inst) in installations.iter().enumerate() {
-                                        let lbl = format!(
-                                            "{} ({})",
-                                            inst.config_dir.display(),
-                                            inst.runtime_tag
-                                        );
-                                        if ui
-                                            .selectable_value(
-                                                &mut state.selected_installation_idx,
-                                                idx,
-                                                lbl,
-                                            )
-                                            .clicked()
-                                        {
-                                            state.selected_file = inst.active_file.clone();
-                                            state.last_audit = None;
-                                        }
-                                    }
-                                });
-                        } else {
-                            let dir_display =
-                                resolved_dir.unwrap_or_else(|| t!("sim-not-detected"));
-                            ui.label(
-                                RichText::new(dir_display)
-                                    .color(if is_detected {
-                                        COLOR_TEXT_PRIMARY
-                                    } else {
-                                        COLOR_TEXT_MUTED
-                                    })
-                                    .size(FONT_META)
-                                    .monospace(),
-                            );
-                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let browse_lbl =
                                 format!("{} {}", icons::FOLDER, t!("sim-btn-browse-file"));
@@ -1174,8 +1336,70 @@ impl SimulatorsTab {
                                 .inner;
                         });
                     });
+                    ui.add_space(SPACE_XS);
+                    if installations.len() > 1 {
+                        let state = self.states.entry(desc.id).or_default();
+                        if state.selected_installation_idx >= installations.len() {
+                            state.selected_installation_idx = 0;
+                        }
+                        let cur_idx = state.selected_installation_idx;
+                        let selected_inst_label = format!(
+                            "{} ({})",
+                            installations[cur_idx].config_dir.display(),
+                            installations[cur_idx].runtime_tag
+                        );
+                        let combo_w = (card_w - 4.0).max(120.0);
+                        egui::ComboBox::from_id_salt(("sim_install_combo", desc.slug))
+                            .selected_text(selected_inst_label.clone())
+                            .width(combo_w)
+                            .truncate()
+                            .show_ui(ui, |ui| {
+                                for (idx, inst) in installations.iter().enumerate() {
+                                    let lbl = format!(
+                                        "{} ({})",
+                                        inst.config_dir.display(),
+                                        inst.runtime_tag
+                                    );
+                                    if ui
+                                        .selectable_value(
+                                            &mut state.selected_installation_idx,
+                                            idx,
+                                            lbl,
+                                        )
+                                        .clicked()
+                                    {
+                                        state.selected_file = inst.active_file.clone();
+                                        state.last_audit = None;
+                                        if desc.id == GameId::EliteDangerous {
+                                            inspect_elite_inst = Some((
+                                                inst.config_dir.clone(),
+                                                inst.runtime_tag.clone(),
+                                            ));
+                                        }
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text(selected_inst_label);
+                    } else {
+                        let dir_display = resolved_dir.unwrap_or_else(|| t!("sim-not-detected"));
+                        wrapped_path_or_text_label(
+                            ui,
+                            &dir_display,
+                            if is_detected {
+                                COLOR_TEXT_PRIMARY
+                            } else {
+                                COLOR_TEXT_MUTED
+                            },
+                            FontId::monospace(FONT_META),
+                        )
+                        .on_hover_text(&dir_display);
+                    }
                     if browse_clicked {
                         self.spawn_dialog(SimDialogMode::PickFile, &desc, ctx.clone());
+                    }
+                    if let Some((dir, tag)) = inspect_elite_inst {
+                        self.spawn_inspect_elite_hud(dir, tag, ctx.clone());
                     }
 
                     for inst in &installations {
@@ -1186,10 +1410,11 @@ impl SimulatorsTab {
                             } else {
                                 t!("sim-install-warning", "warning" => warn_msg)
                             };
-                            ui.label(
-                                RichText::new(warn_text)
-                                    .color(COLOR_WARNING)
-                                    .size(FONT_SMALL),
+                            wrapped_path_or_text_label(
+                                ui,
+                                &warn_text,
+                                COLOR_WARNING,
+                                FontId::proportional(FONT_SMALL),
                             );
                         }
                     }
@@ -1197,23 +1422,19 @@ impl SimulatorsTab {
                     ui.add_space(SPACE_SM);
 
                     let mut current_file = self.selected_file_for(desc.id);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(t!("sim-file-select-label"))
-                                .color(COLOR_TEXT_SECONDARY)
-                                .size(FONT_META),
-                        );
-                        let selected_label = match &current_file {
-                            None => t!("sim-builtin-template"),
-                            Some(p) => p
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .map(String::from)
-                                .unwrap_or_else(|| p.display().to_string()),
-                        };
+                    let selected_label = match &current_file {
+                        None => t!("sim-builtin-template"),
+                        Some(p) => p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(String::from)
+                            .unwrap_or_else(|| p.display().to_string()),
+                    };
+                    let mut render_file_combo = |ui: &mut Ui, cb_w: f32| {
                         egui::ComboBox::from_id_salt(("sim_file_combo", desc.slug))
-                            .selected_text(selected_label)
-                            .width(ui.available_width().min(380.0))
+                            .selected_text(selected_label.clone())
+                            .width(cb_w)
+                            .truncate()
                             .show_ui(ui, |ui| {
                                 if ui
                                     .selectable_value(
@@ -1255,13 +1476,34 @@ impl SimulatorsTab {
                                     }
                                 }
                             });
-                    });
+                    };
+                    if card_w >= 520.0 {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(t!("sim-file-select-label"))
+                                    .color(COLOR_TEXT_SECONDARY)
+                                    .size(FONT_META),
+                            );
+                            let cb_w = (ui.available_width() - 4.0).clamp(140.0, 380.0);
+                            render_file_combo(ui, cb_w);
+                        });
+                    } else {
+                        ui.label(
+                            RichText::new(t!("sim-file-select-label"))
+                                .color(COLOR_TEXT_SECONDARY)
+                                .size(FONT_META),
+                        );
+                        ui.add_space(SPACE_XS);
+                        let cb_w = (card_w - 4.0).max(120.0);
+                        render_file_combo(ui, cb_w);
+                    }
 
                     ui.add_space(SPACE_SM);
 
                     // Bloque 2: Opciones específicas según GameCapabilities (estado aislado por juego)
                     {
                         let state = self.states.entry(desc.id).or_default();
+                        let max_input_w = (card_w - 24.0).max(100.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(SPACE_MD, SPACE_XS);
                             ui.label(
@@ -1271,7 +1513,7 @@ impl SimulatorsTab {
                             );
                             ui.add(
                                 egui::TextEdit::singleline(&mut state.preset_name_input)
-                                    .desired_width(170.0),
+                                    .desired_width(170.0_f32.min(max_input_w)),
                             );
 
                             if desc.capabilities.supports_sub_target {
@@ -1303,7 +1545,8 @@ impl SimulatorsTab {
                                         desc.slug,
                                     ))
                                     .selected_text(preview)
-                                    .width(150.0)
+                                    .width(150.0_f32.min(max_input_w))
+                                    .truncate()
                                     .show_ui(ui, |ui| {
                                         ui.selectable_value(
                                             &mut state.sub_target_input,
@@ -1322,7 +1565,7 @@ impl SimulatorsTab {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut state.sub_target_input)
                                         .hint_text(t!("sim-sub-target-none"))
-                                        .desired_width(140.0),
+                                        .desired_width(140.0_f32.min(max_input_w)),
                                 );
                             }
 
@@ -1347,62 +1590,67 @@ impl SimulatorsTab {
 
                     ui.add_space(SPACE_MD);
 
-                    // Bloque 3: Barra de acciones fija (deshabilitada si el simulador está ocupado)
+                    // Bloque 3: Barra de acciones fija (sin add_enabled_ui anidados para permitir wrapping real)
                     let mut export_clicked = false;
-                    ui.add_enabled_ui(!is_busy, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_XS);
+                    let can_open_dialog = self.dialog_rx.is_none();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_XS);
 
-                            if desc.capabilities.supports_audit {
-                                let audit_lbl =
-                                    format!("{} {}", icons::SHIELD_CHECK, t!("elite-btn-audit"));
-                                if theme::secondary_button(ui, &audit_lbl).clicked() {
-                                    action =
-                                        SimulatorsAction::RequestJob(SimulatorJobRequest::Audit {
-                                            game: desc.id,
-                                        });
-                                }
-                            }
-
-                            if desc.capabilities.supports_import {
-                                let import_lbl =
-                                    format!("{} {}", icons::DOWNLOAD, t!("elite-btn-import-link"));
-                                if theme::secondary_button(ui, &import_lbl).clicked() {
-                                    action = SimulatorsAction::RequestJob(
-                                        SimulatorJobRequest::ImportLink { game: desc.id },
-                                    );
-                                }
-                            }
-
-                            if desc.capabilities.supports_export {
-                                let export_lbl =
-                                    format!("{} {}", icons::FILE_CODE, t!("sim-btn-export-file"));
-                                let can_open_dialog = self.dialog_rx.is_none();
-                                if ui
-                                    .add_enabled_ui(can_open_dialog, |ui| {
-                                        theme::secondary_button(ui, &export_lbl).clicked()
-                                    })
-                                    .inner
-                                {
-                                    export_clicked = true;
-                                }
-                            }
-
-                            if desc.capabilities.supports_inject {
-                                let inject_lbl =
-                                    format!("{} {}", icons::UPLOAD, t!("sim-btn-inject-game"));
-                                ui.add_enabled_ui(is_detected, |ui| {
-                                    if theme::primary_button(ui, &inject_lbl).clicked() {
-                                        action = SimulatorsAction::RequestJob(
-                                            SimulatorJobRequest::Inject { game: desc.id },
-                                        );
-                                    }
+                        if desc.capabilities.supports_audit {
+                            let audit_lbl =
+                                format!("{} {}", icons::SHIELD_CHECK, t!("elite-btn-audit"));
+                            if theme::secondary_button_enabled(ui, !is_busy, &audit_lbl).clicked() {
+                                action = SimulatorsAction::RequestJob(SimulatorJobRequest::Audit {
+                                    game: desc.id,
                                 });
                             }
-                        });
+                        }
+
+                        if desc.capabilities.supports_import {
+                            let import_lbl =
+                                format!("{} {}", icons::DOWNLOAD, t!("elite-btn-import-link"));
+                            if theme::secondary_button_enabled(ui, !is_busy, &import_lbl).clicked()
+                            {
+                                action =
+                                    SimulatorsAction::RequestJob(SimulatorJobRequest::ImportLink {
+                                        game: desc.id,
+                                    });
+                            }
+                        }
+
+                        if desc.capabilities.supports_export {
+                            let export_lbl =
+                                format!("{} {}", icons::FILE_CODE, t!("sim-btn-export-file"));
+                            if theme::secondary_button_enabled(
+                                ui,
+                                !is_busy && can_open_dialog,
+                                &export_lbl,
+                            )
+                            .clicked()
+                            {
+                                export_clicked = true;
+                            }
+                        }
+
+                        if desc.capabilities.supports_inject {
+                            let inject_lbl =
+                                format!("{} {}", icons::UPLOAD, t!("sim-btn-inject-game"));
+                            if theme::primary_button_enabled(
+                                ui,
+                                !is_busy && is_detected,
+                                &inject_lbl,
+                            )
+                            .clicked()
+                            {
+                                action =
+                                    SimulatorsAction::RequestJob(SimulatorJobRequest::Inject {
+                                        game: desc.id,
+                                    });
+                            }
+                        }
                     });
                     if export_clicked {
-                        self.spawn_dialog(SimDialogMode::SaveExport, &desc, ctx);
+                        self.spawn_dialog(SimDialogMode::SaveExport, &desc, ctx.clone());
                     }
 
                     if let Some((ref msg, is_err)) = self
@@ -1411,14 +1659,15 @@ impl SimulatorsTab {
                         .and_then(|s| s.status_message.as_ref())
                     {
                         ui.add_space(SPACE_SM);
-                        ui.label(
-                            RichText::new(msg)
-                                .color(if *is_err {
-                                    COLOR_NEGATIVE
-                                } else {
-                                    COLOR_POSITIVE
-                                })
-                                .size(FONT_META),
+                        wrapped_path_or_text_label(
+                            ui,
+                            msg,
+                            if *is_err {
+                                COLOR_NEGATIVE
+                            } else {
+                                COLOR_POSITIVE
+                            },
+                            FontId::proportional(FONT_META),
                         );
                     }
 
@@ -1430,22 +1679,24 @@ impl SimulatorsTab {
                     {
                         ui.add_space(SPACE_SM);
                         theme::inset_well_frame().show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
+                            ui.set_width(ui.available_width().max(1.0));
                             let matched_s = report.matched_cells.to_string();
                             let total_s = report.total_cells_checked.to_string();
                             let exp_s = report.explicit_actions_count.to_string();
                             let holds_s = report.native_hold_buttons.len().to_string();
-                            ui.label(
-                                RichText::new(t!(
-                                    "sim-audit-summary",
-                                    "code" => desc.short_code,
-                                    "matched" => &matched_s,
-                                    "total" => &total_s,
-                                    "explicit" => &exp_s,
-                                    "holds" => &holds_s
-                                ))
-                                .color(COLOR_TEXT_PRIMARY)
-                                .size(FONT_META),
+                            let summary = t!(
+                                "sim-audit-summary",
+                                "code" => desc.short_code,
+                                "matched" => &matched_s,
+                                "total" => &total_s,
+                                "explicit" => &exp_s,
+                                "holds" => &holds_s
+                            );
+                            wrapped_path_or_text_label(
+                                ui,
+                                &summary,
+                                COLOR_TEXT_PRIMARY,
+                                FontId::proportional(FONT_META),
                             );
 
                             if report.is_clean() {
@@ -1567,9 +1818,597 @@ impl SimulatorsTab {
                         });
                     }
                 });
+
+                if desc.id == GameId::EliteDangerous {
+                    ui.add_space(SPACE_MD);
+                    self.render_elite_hud_card(ui, &desc, active_led_color, &mut action, ctx);
+                }
             });
 
         action
+    }
+
+    fn render_elite_hud_card(
+        &mut self,
+        ui: &mut Ui,
+        desc: &GameDescriptor,
+        active_led_color: Option<RgbColor>,
+        action: &mut SimulatorsAction,
+        ctx: egui::Context,
+    ) {
+        let mut export_clicked = false;
+        let mut apply_dest: Option<(PathBuf, EliteHudMatrix, bool)> = None;
+
+        theme::card_frame().show(ui, |ui| {
+            let card_w = ui.available_width().max(1.0);
+            ui.set_width(card_w);
+
+            // Header
+            ui.horizontal_wrapped(|ui| {
+                theme::section_heading(
+                    ui,
+                    &icons::icon_label(icons::PALETTE, &t!("elite-hud-title")),
+                );
+                theme::keycap(ui, GRAPHICS_OVERRIDE_FILE_NAME);
+                if self.elite_hud.busy {
+                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.label(
+                        RichText::new(t!("sim-working"))
+                            .color(theme::accent(ui).solid)
+                            .size(FONT_SMALL),
+                    );
+                }
+            });
+
+            ui.add_space(SPACE_XS);
+            wrapped_path_or_text_label(
+                ui,
+                &t!("elite-hud-restart-note"),
+                COLOR_TEXT_MUTED,
+                FontId::proportional(FONT_SMALL),
+            );
+
+            if self.elite_hud.edhm_detected {
+                ui.add_space(SPACE_XS);
+                let edhm_msg =
+                    format!("{} {}", icons::ALERT_TRIANGLE, t!("elite-hud-edhm-warning"));
+                wrapped_path_or_text_label(
+                    ui,
+                    &edhm_msg,
+                    COLOR_WARNING,
+                    FontId::proportional(FONT_SMALL),
+                );
+            }
+
+            ui.add_space(SPACE_SM);
+
+            // Target GraphicsConfigurationOverride.xml path (wrapped cleanly on its own block)
+            ui.label(
+                RichText::new(t!("elite-hud-file-label"))
+                    .color(COLOR_TEXT_SECONDARY)
+                    .size(FONT_META),
+            );
+            ui.add_space(2.0);
+            if let Some(ref gfx_dir) = self.elite_hud.graphics_dir {
+                let full_path_str = gfx_dir
+                    .join(GRAPHICS_OVERRIDE_FILE_NAME)
+                    .display()
+                    .to_string();
+                wrapped_path_or_text_label(
+                    ui,
+                    &full_path_str,
+                    COLOR_TEXT_PRIMARY,
+                    FontId::monospace(FONT_META),
+                )
+                .on_hover_text(&full_path_str);
+            } else {
+                wrapped_path_or_text_label(
+                    ui,
+                    &t!("elite-hud-file-not-detected"),
+                    COLOR_TEXT_MUTED,
+                    FontId::proportional(FONT_META),
+                );
+            }
+
+            ui.add_space(SPACE_MD);
+
+            // Responsive 2-column editor + preview (stacks cleanly below 820px inner card width)
+            let two_cols = card_w >= 820.0;
+            if two_cols {
+                ui.horizontal_top(|ui| {
+                    let left_w = (card_w * 0.54).clamp(420.0, 520.0);
+                    let right_w = (card_w - left_w - SPACE_MD - 8.0).max(260.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(left_w, ui.available_height()),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(left_w);
+                            self.render_elite_hud_controls(ui);
+                        },
+                    );
+                    ui.add_space(SPACE_MD);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(right_w, ui.available_height()),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(right_w);
+                            Self::render_elite_hud_preview(ui, &self.elite_hud.matrix);
+                        },
+                    );
+                });
+            } else {
+                self.render_elite_hud_controls(ui);
+                ui.add_space(SPACE_MD);
+                Self::render_elite_hud_preview(ui, &self.elite_hud.matrix);
+            }
+
+            ui.add_space(SPACE_MD);
+
+            // Action bar (botones planos en horizontal_wrapped sin add_enabled_ui anidados)
+            let has_graphics_dir = self.elite_hud.graphics_dir.is_some();
+            let is_busy = self.elite_hud.busy;
+            let dialog_idle = self.dialog_rx.is_none();
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_XS);
+
+                let apply_lbl = icons::icon_label(icons::UPLOAD, &t!("elite-hud-btn-apply"));
+                if theme::primary_button_enabled(ui, !is_busy && has_graphics_dir, &apply_lbl)
+                    .clicked()
+                {
+                    if let Some(ref dir) = self.elite_hud.graphics_dir {
+                        apply_dest = Some((
+                            dir.join(GRAPHICS_OVERRIDE_FILE_NAME),
+                            self.elite_hud.matrix,
+                            false,
+                        ));
+                    }
+                }
+
+                let exp_lbl = icons::icon_label(icons::FILE_CODE, &t!("elite-hud-btn-export"));
+                if theme::secondary_button_enabled(ui, !is_busy && dialog_idle, &exp_lbl).clicked()
+                {
+                    export_clicked = true;
+                }
+
+                let sync_lbl = icons::icon_label(icons::LIGHTBULB, &t!("elite-hud-btn-sync-leds"));
+                if theme::secondary_button_enabled(ui, !is_busy, &sync_lbl).clicked() {
+                    let color = self.elite_hud.matrix.primary_hud_color();
+                    let hex = format_rgb_hex(color);
+                    let msg = t!("elite-hud-status-leds-synced", "hex" => &hex);
+                    self.elite_hud.status_message = Some((msg.clone(), false));
+                    *action = SimulatorsAction::SyncX56LedsFromHud {
+                        color,
+                        message: msg,
+                    };
+                }
+
+                let from_lbl = icons::icon_label(icons::PALETTE, &t!("elite-hud-btn-from-leds"));
+                if theme::secondary_button_enabled(
+                    ui,
+                    !is_busy && active_led_color.is_some(),
+                    &from_lbl,
+                )
+                .clicked()
+                {
+                    if let Some(led) = active_led_color {
+                        self.elite_hud.matrix = EliteHudMatrix::from_led_color(led);
+                        let hex = format_rgb_hex(led);
+                        self.elite_hud.status_message =
+                            Some((t!("elite-hud-status-from-leds", "hex" => &hex), false));
+                    }
+                }
+
+                let reset_lbl = icons::icon_label(icons::ROTATE_CCW, &t!("elite-hud-btn-reset"));
+                if theme::ghost_button_enabled(ui, !is_busy, &reset_lbl).clicked() {
+                    if let (Some(ref dir), true) =
+                        (&self.elite_hud.graphics_dir, self.elite_hud.override_exists)
+                    {
+                        apply_dest = Some((
+                            dir.join(GRAPHICS_OVERRIDE_FILE_NAME),
+                            EliteHudMatrix::default(),
+                            true,
+                        ));
+                    } else {
+                        self.elite_hud.matrix = EliteHudMatrix::default();
+                    }
+                }
+            });
+
+            if let Some((ref msg, is_err)) = self.elite_hud.status_message {
+                ui.add_space(SPACE_SM);
+                wrapped_path_or_text_label(
+                    ui,
+                    msg,
+                    if is_err {
+                        COLOR_NEGATIVE
+                    } else {
+                        COLOR_POSITIVE
+                    },
+                    FontId::proportional(FONT_META),
+                );
+            }
+        });
+
+        if export_clicked {
+            self.spawn_dialog(SimDialogMode::SaveHudXml, desc, ctx.clone());
+        }
+        if let Some((dest, matrix, is_reset)) = apply_dest {
+            self.spawn_write_elite_hud(dest, matrix, is_reset, false, ctx);
+        }
+    }
+
+    fn render_elite_hud_controls(&mut self, ui: &mut Ui) {
+        let ctrl_w = ui.available_width().max(1.0);
+        let matched = self.elite_hud.matrix.matching_preset();
+        let combo_label = matched
+            .map(|p| p.name.to_string())
+            .unwrap_or_else(|| "Custom".to_string());
+
+        if ctrl_w < 340.0 {
+            ui.label(
+                RichText::new(t!("elite-hud-presets-label"))
+                    .color(COLOR_TEXT_SECONDARY)
+                    .size(FONT_META),
+            );
+            ui.add_space(SPACE_XS);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ctrl_w >= 340.0 {
+                ui.label(
+                    RichText::new(t!("elite-hud-presets-label"))
+                        .color(COLOR_TEXT_SECONDARY)
+                        .size(FONT_META),
+                );
+            }
+            egui::ComboBox::from_id_salt("elite_hud_preset_combo")
+                .selected_text(combo_label)
+                .width(ctrl_w.clamp(120.0, 210.0))
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for preset in ELITE_HUD_PRESETS {
+                        let is_sel = matched.is_some_and(|m| m.id == preset.id);
+                        if ui.selectable_label(is_sel, preset.name).clicked() {
+                            self.elite_hud.matrix = preset.matrix;
+                        }
+                    }
+                });
+            if let Some(p) = matched {
+                let (ptxt, pcol) = if p.portrait_safe {
+                    (t!("elite-hud-portrait-safe"), COLOR_POSITIVE)
+                } else {
+                    (t!("elite-hud-portrait-tinted"), COLOR_WARNING)
+                };
+                ui.label(RichText::new(ptxt).color(pcol).size(FONT_SMALL));
+            }
+        });
+
+        ui.add_space(SPACE_XS);
+
+        // Quick preset swatch chips
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for preset in ELITE_HUD_PRESETS {
+                let c = preset.matrix.primary_hud_color();
+                let color32 = Color32::from_rgb(c.r, c.g, c.b);
+                let is_sel = matched.is_some_and(|m| m.id == preset.id);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+                let resp = resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(preset.name);
+                if ui.is_rect_visible(rect) {
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, CornerRadius::same(RADIUS_CONTROL), color32);
+                    let stroke = if is_sel {
+                        Stroke::new(2.0, COLOR_TEXT_PRIMARY)
+                    } else if resp.hovered() {
+                        Stroke::new(1.5, theme::accent(ui).solid)
+                    } else {
+                        Stroke::new(1.0, COLOR_BORDER_SUBTLE)
+                    };
+                    painter.rect_stroke(
+                        rect,
+                        CornerRadius::same(RADIUS_CONTROL),
+                        stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if resp.clicked() {
+                    self.elite_hud.matrix = preset.matrix;
+                }
+            }
+        });
+
+        ui.add_space(SPACE_SM);
+
+        ui.label(
+            RichText::new(t!("elite-hud-matrix-label"))
+                .color(COLOR_TEXT_SECONDARY)
+                .size(FONT_META),
+        );
+        ui.add_space(SPACE_XS);
+
+        let rows = [
+            (
+                t!("elite-hud-row-red"),
+                Color32::from_rgb(0xe5, 0x5a, 0x52),
+                &mut self.elite_hud.matrix.red,
+                "r",
+            ),
+            (
+                t!("elite-hud-row-green"),
+                Color32::from_rgb(0x4c, 0xc3, 0x8a),
+                &mut self.elite_hud.matrix.green,
+                "g",
+            ),
+            (
+                t!("elite-hud-row-blue"),
+                Color32::from_rgb(0x4f, 0x8f, 0xf7),
+                &mut self.elite_hud.matrix.blue,
+                "b",
+            ),
+        ];
+
+        if ctrl_w >= 460.0 {
+            let label_col_w = 102.0;
+            let slider_w = ((ctrl_w - label_col_w - 224.0) / 3.0).clamp(32.0, 110.0);
+            for (label, dot_col, row, row_id) in rows {
+                ui.push_id(("elite_hud_wide_row", row_id), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(label_col_w, 20.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                theme::status_dot(ui, dot_col, 7.0);
+                                ui.label(
+                                    RichText::new(label)
+                                        .color(COLOR_TEXT_PRIMARY)
+                                        .size(FONT_SMALL)
+                                        .monospace(),
+                                );
+                            },
+                        );
+                        ui.spacing_mut().slider_width = slider_w;
+                        for val in row.iter_mut() {
+                            ui.add(
+                                egui::Slider::new(val, MATRIX_MIN..=MATRIX_MAX)
+                                    .step_by(0.05)
+                                    .fixed_decimals(2)
+                                    .show_value(true),
+                            );
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+        } else {
+            let use_drag_only = ctrl_w < 290.0;
+            let slider_w = ((ctrl_w - 220.0) / 3.0).clamp(20.0, 95.0);
+            for (label, dot_col, row, row_id) in rows {
+                ui.push_id(("elite_hud_narrow_row", row_id), |ui| {
+                    ui.horizontal(|ui| {
+                        theme::status_dot(ui, dot_col, 7.0);
+                        ui.label(
+                            RichText::new(label)
+                                .color(COLOR_TEXT_PRIMARY)
+                                .size(FONT_SMALL)
+                                .monospace(),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.spacing_mut().slider_width = slider_w;
+                        for val in row.iter_mut() {
+                            if use_drag_only {
+                                ui.add(
+                                    egui::DragValue::new(val)
+                                        .range(MATRIX_MIN..=MATRIX_MAX)
+                                        .speed(0.02)
+                                        .fixed_decimals(2),
+                                );
+                            } else {
+                                ui.add(
+                                    egui::Slider::new(val, MATRIX_MIN..=MATRIX_MAX)
+                                        .step_by(0.05)
+                                        .fixed_decimals(2)
+                                        .show_value(true),
+                                );
+                            }
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+        }
+    }
+
+    fn render_elite_hud_preview(ui: &mut Ui, matrix: &EliteHudMatrix) {
+        let to_c32 = |rgb: RgbColor| Color32::from_rgb(rgb.r, rgb.g, rgb.b);
+
+        let hud_main = to_c32(matrix.apply_rgb(DEFAULT_HUD_ORANGE));
+        let hud_dim =
+            Color32::from_rgba_unmultiplied(hud_main.r(), hud_main.g(), hud_main.b(), 120);
+        let shields = to_c32(matrix.apply_rgb(RgbColor::new(60, 175, 255)));
+        let friendly = to_c32(matrix.apply_rgb(RgbColor::new(45, 235, 75)));
+        let hostile = to_c32(matrix.apply_rgb(RgbColor::new(255, 35, 35)));
+        let neutral = to_c32(matrix.apply_rgb(RgbColor::new(255, 145, 20)));
+        let npc_skin = to_c32(matrix.apply_rgb(RgbColor::new(228, 178, 142)));
+        let dominant = matrix.primary_hud_color();
+        let dominant_hex = format_rgb_hex(dominant);
+
+        theme::canvas_frame().show(ui, |ui| {
+            let prev_w = ui.available_width().max(1.0);
+            ui.set_width(prev_w);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_XS);
+                ui.label(
+                    RichText::new(t!("elite-hud-preview-title"))
+                        .color(COLOR_TEXT_SECONDARY)
+                        .size(FONT_META),
+                );
+                ui.label(
+                    RichText::new(t!("elite-hud-dominant-led", "hex" => &dominant_hex))
+                        .color(COLOR_TEXT_MUTED)
+                        .size(FONT_SMALL)
+                        .monospace(),
+                );
+                theme::led_swatch(ui, to_c32(dominant), 12.0);
+            });
+            ui.add_space(SPACE_XS);
+
+            let canvas_w = ui.available_width().max(120.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(canvas_w, 138.0), Sense::hover());
+            if ui.is_rect_visible(rect) {
+                let p = ui.painter_at(rect);
+                let w = rect.width();
+                let margin = (w * 0.08).clamp(10.0, 26.0);
+                let scale = (w / 320.0).clamp(0.55, 1.0);
+
+                p.rect_filled(
+                    rect,
+                    CornerRadius::same(RADIUS_CONTROL),
+                    Color32::from_rgb(0x09, 0x0b, 0x0f),
+                );
+                p.rect_stroke(
+                    rect,
+                    CornerRadius::same(RADIUS_CONTROL),
+                    Stroke::new(1.0, hud_dim),
+                    egui::StrokeKind::Inside,
+                );
+
+                // Top heading tape
+                let tape_y = rect.min.y + 18.0;
+                p.line_segment(
+                    [
+                        Pos2::new(rect.min.x + margin, tape_y),
+                        Pos2::new(rect.max.x - margin, tape_y),
+                    ],
+                    Stroke::new(1.2, hud_dim),
+                );
+                for i in -4..=4 {
+                    let x = rect.center().x + i as f32 * (18.0 * scale);
+                    let h = if i == 0 { 8.0 } else { 4.0 };
+                    p.line_segment(
+                        [Pos2::new(x, tape_y - h), Pos2::new(x, tape_y)],
+                        Stroke::new(1.4, hud_main),
+                    );
+                }
+
+                // Left & right cockpit brackets
+                let mid_y = rect.center().y + 6.0;
+                let left_x = rect.min.x + margin;
+                let right_x = rect.max.x - margin;
+                let bracket_half = 26.0 * scale;
+                let tick_len = 10.0 * scale;
+                p.line_segment(
+                    [
+                        Pos2::new(left_x, mid_y - bracket_half),
+                        Pos2::new(left_x, mid_y + bracket_half),
+                    ],
+                    Stroke::new(2.0, hud_main),
+                );
+                p.line_segment(
+                    [
+                        Pos2::new(right_x, mid_y - bracket_half),
+                        Pos2::new(right_x, mid_y + bracket_half),
+                    ],
+                    Stroke::new(2.0, hud_main),
+                );
+                for k in 0..4 {
+                    let bar_y = mid_y + (18.0 - k as f32 * 10.0) * scale;
+                    p.line_segment(
+                        [
+                            Pos2::new(left_x + 4.0 * scale, bar_y),
+                            Pos2::new(left_x + 4.0 * scale + tick_len, bar_y),
+                        ],
+                        Stroke::new(2.2, hud_main),
+                    );
+                    p.line_segment(
+                        [
+                            Pos2::new(right_x - 4.0 * scale - tick_len, bar_y),
+                            Pos2::new(right_x - 4.0 * scale, bar_y),
+                        ],
+                        Stroke::new(2.2, hud_main),
+                    );
+                }
+
+                // Central ship wireframe + shield rings (left-of-center)
+                let ship_offset = (w * 0.16).clamp(26.0, 56.0);
+                let ship_c = Pos2::new(rect.center().x - ship_offset, mid_y + 4.0);
+                for r in [22.0, 27.0, 32.0] {
+                    p.circle_stroke(ship_c, r * scale, Stroke::new(1.6, shields));
+                }
+                let ship_pts = [
+                    Pos2::new(ship_c.x, ship_c.y - 13.0 * scale),
+                    Pos2::new(ship_c.x + 12.0 * scale, ship_c.y + 8.0 * scale),
+                    Pos2::new(ship_c.x, ship_c.y + 4.0 * scale),
+                    Pos2::new(ship_c.x - 12.0 * scale, ship_c.y + 8.0 * scale),
+                    Pos2::new(ship_c.x, ship_c.y - 13.0 * scale),
+                ];
+                for win in ship_pts.windows(2) {
+                    p.line_segment([win[0], win[1]], Stroke::new(1.8, hud_main));
+                }
+
+                // Mini scanner / radar disc (right-of-center)
+                let radar_offset = (w * 0.17).clamp(28.0, 60.0);
+                let radar_c = Pos2::new(rect.center().x + radar_offset, mid_y + 4.0);
+                let radar_r = 32.0 * scale;
+                p.circle_stroke(radar_c, radar_r, Stroke::new(1.4, hud_main));
+                p.circle_stroke(radar_c, 17.0 * scale, Stroke::new(1.0, hud_dim));
+                p.line_segment(
+                    [
+                        Pos2::new(radar_c.x - radar_r, radar_c.y),
+                        Pos2::new(radar_c.x + radar_r, radar_c.y),
+                    ],
+                    Stroke::new(0.8, hud_dim),
+                );
+                let blip_r = (4.0 * scale).max(2.5);
+                p.circle_filled(
+                    Pos2::new(radar_c.x - 12.0 * scale, radar_c.y - 10.0 * scale),
+                    blip_r,
+                    friendly,
+                );
+                p.circle_filled(
+                    Pos2::new(radar_c.x + 14.0 * scale, radar_c.y - 7.0 * scale),
+                    blip_r,
+                    hostile,
+                );
+                p.circle_filled(
+                    Pos2::new(radar_c.x + 5.0 * scale, radar_c.y + 14.0 * scale),
+                    blip_r,
+                    neutral,
+                );
+            }
+
+            ui.add_space(SPACE_XS);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(SPACE_MD, SPACE_XS);
+                for (lbl, col) in [
+                    (t!("elite-hud-preview-primary"), hud_main),
+                    (t!("elite-hud-preview-shields"), shields),
+                    (t!("elite-hud-preview-friendly"), friendly),
+                    (t!("elite-hud-preview-hostile"), hostile),
+                    (t!("elite-hud-preview-npc"), npc_skin),
+                ] {
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(
+                        "● ",
+                        0.0,
+                        egui::TextFormat::simple(FontId::proportional(FONT_SMALL), col),
+                    );
+                    job.append(
+                        &lbl,
+                        0.0,
+                        egui::TextFormat::simple(
+                            FontId::proportional(FONT_SMALL),
+                            COLOR_TEXT_SECONDARY,
+                        ),
+                    );
+                    ui.label(job);
+                }
+            });
+        });
     }
 }
 
@@ -1638,7 +2477,11 @@ mod tests {
                 };
                 let mut out = ctx.run_ui(raw, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let _ = tab.ui(ui, profile.target_game.as_deref());
+                        let _ = tab.ui(
+                            ui,
+                            profile.target_game.as_deref(),
+                            Some(RgbColor::new(0x78, 0x00, 0xB6)),
+                        );
                     });
                 });
                 out.textures_delta.clear();
@@ -1780,5 +2623,122 @@ mod tests {
                 .selected_installation_idx,
             0
         );
+    }
+
+    #[test]
+    fn elite_hud_state_and_preview_render_cleanly_across_presets() {
+        let ctx = egui::Context::default();
+        let mut tab = SimulatorsTab::new_empty();
+        tab.selected_game = GameId::EliteDangerous;
+        tab.elite_hud.edhm_detected = true;
+        tab.elite_hud.graphics_dir = Some(PathBuf::from("/fake/Options/Graphics"));
+
+        for preset in ELITE_HUD_PRESETS {
+            tab.elite_hud.matrix = preset.matrix;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = tab.ui(
+                        ui,
+                        Some("elite_dangerous"),
+                        Some(RgbColor::new(0, 220, 255)),
+                    );
+                });
+            });
+            out.textures_delta.clear();
+        }
+
+        let suggested = EliteHudMatrix::from_led_color(RgbColor::new(0, 220, 255));
+        assert!(suggested.validate().is_ok());
+    }
+
+    #[test]
+    fn simulators_layout_never_overflows_viewport_with_long_paths() {
+        let ctx = egui::Context::default();
+        let mut tab = SimulatorsTab::new_empty();
+        tab.selected_game = GameId::EliteDangerous;
+
+        let long_bindings_dir = PathBuf::from(
+            "/home/pilot/.local/share/Steam/steamapps/compatdata/359320/pfx/drive_c/users/steamuser/AppData/Local/Frontier Developments/Elite Dangerous/Options/Bindings",
+        );
+        let long_graphics_dir = PathBuf::from(
+            "/home/pilot/.local/share/Steam/steamapps/compatdata/359320/pfx/drive_c/users/steamuser/AppData/Local/Frontier Developments/Elite Dangerous/Options/Graphics",
+        );
+        let inst = GameInstallation {
+            game: GameId::EliteDangerous,
+            config_dir: long_bindings_dir.clone(),
+            runtime_tag: "Proton Experimental".to_string(),
+            active_file: Some(long_bindings_dir.join("X56DeckCustomVeryLongPresetName.4.2.binds")),
+            files: vec![GameBindingFile {
+                path: long_bindings_dir.join("X56DeckCustomVeryLongPresetName.4.2.binds"),
+                file_name: "X56DeckCustomVeryLongPresetName.4.2.binds".to_string(),
+                label: "X56DeckCustomVeryLongPresetName".to_string(),
+                version_label: Some("4.2".to_string()),
+                is_active: true,
+            }],
+            sub_targets: Vec::new(),
+            warnings: vec![
+                "Long warning message from BindingLoadingErrors.log describing an unexpected XML element inside Options/Bindings".to_string(),
+            ],
+        };
+        tab.apply_detections_for_game(GameId::EliteDangerous, vec![inst]);
+        tab.state_mut(GameId::EliteDangerous).status_message = Some((
+            format!("Injected preset into {}", long_bindings_dir.display()),
+            false,
+        ));
+        tab.elite_hud.graphics_dir = Some(long_graphics_dir.clone());
+        tab.elite_hud.edhm_detected = true;
+        tab.elite_hud.status_message = Some((
+            format!(
+                "HUD matrix saved to {}",
+                long_graphics_dir
+                    .join(GRAPHICS_OVERRIDE_FILE_NAME)
+                    .display()
+            ),
+            false,
+        ));
+
+        for width in [1440.0_f32, 1100.0, 900.0, 740.0, 540.0, 380.0] {
+            for frame in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 900.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut used_max_x = 0.0_f32;
+                let mut out = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = tab.ui(
+                            ui,
+                            Some("elite_dangerous"),
+                            Some(RgbColor::new(0x78, 0x00, 0xB6)),
+                        );
+                        used_max_x = ui.min_rect().max.x;
+                    });
+                });
+                out.textures_delta.clear();
+
+                let has_id_clash = out.shapes.iter().any(|clipped| {
+                    let dbg = format!("{:?}", clipped.shape);
+                    dbg.contains("First use of") || dbg.contains("Second use of")
+                });
+                assert!(
+                    !has_id_clash,
+                    "duplicate egui ID at width {width} (frame {frame})"
+                );
+                assert!(
+                    used_max_x <= width + 2.0,
+                    "simulators layout overflowed viewport width {width} (used_max_x={used_max_x}, frame={frame})"
+                );
+            }
+        }
     }
 }

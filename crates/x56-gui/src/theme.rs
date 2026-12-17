@@ -527,6 +527,11 @@ pub fn dock_frame() -> Frame {
 
 /// Primary dark-avionics CTA button tinted by the active mode-LED accent (`r=4`, `min_h=32`).
 pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
+    primary_button_enabled(ui, true, text)
+}
+
+/// Enabled-aware variant of [`primary_button`] without nesting a `scope`/`add_enabled_ui`.
+pub fn primary_button_enabled(ui: &mut Ui, enabled: bool, text: &str) -> egui::Response {
     let act = accent(ui);
     let rest_fill = mix_color32(COLOR_SURFACE_CONTAINER, act.solid, 0.24);
     let hover_fill = mix_color32(COLOR_SURFACE_CONTAINER, act.solid, 0.34);
@@ -551,7 +556,8 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     let rich = RichText::new(text)
         .color(COLOR_TEXT_PRIMARY)
         .size(FONT_SMALL);
-    let resp = ui.add(
+    let resp = ui.add_enabled(
+        enabled,
         egui::Button::new(rich)
             .wrap_mode(egui::TextWrapMode::Extend)
             .corner_radius(CornerRadius::same(RADIUS_CONTROL))
@@ -559,7 +565,7 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     );
     ui.visuals_mut().widgets = prev_widgets;
 
-    if ui.is_rect_visible(resp.rect) {
+    if enabled && ui.is_rect_visible(resp.rect) {
         let r = resp.rect;
         ui.painter().hline(
             (r.min.x + RADIUS_CONTROL as f32)..=(r.max.x - RADIUS_CONTROL as f32),
@@ -572,6 +578,11 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
 
 /// Secondary raised surface button (`#232325`, 1px hairline, `#ededed` text, `r=8`, `min_h=32`).
 pub fn secondary_button(ui: &mut Ui, text: &str) -> egui::Response {
+    secondary_button_enabled(ui, true, text)
+}
+
+/// Enabled-aware variant of [`secondary_button`] without nesting a `scope`/`add_enabled_ui`.
+pub fn secondary_button_enabled(ui: &mut Ui, enabled: bool, text: &str) -> egui::Response {
     let prev_widgets = ui.visuals().widgets.clone();
     {
         let visuals = ui.visuals_mut();
@@ -588,7 +599,8 @@ pub fn secondary_button(ui: &mut Ui, text: &str) -> egui::Response {
     let rich = RichText::new(text)
         .color(COLOR_TEXT_PRIMARY)
         .size(FONT_SMALL);
-    let resp = ui.add(
+    let resp = ui.add_enabled(
+        enabled,
         egui::Button::new(rich)
             .wrap_mode(egui::TextWrapMode::Extend)
             .corner_radius(CornerRadius::same(RADIUS_CONTROL))
@@ -596,7 +608,7 @@ pub fn secondary_button(ui: &mut Ui, text: &str) -> egui::Response {
     );
     ui.visuals_mut().widgets = prev_widgets;
 
-    if ui.is_rect_visible(resp.rect) {
+    if enabled && ui.is_rect_visible(resp.rect) {
         let r = resp.rect;
         ui.painter().hline(
             (r.min.x + RADIUS_CONTROL as f32)..=(r.max.x - RADIUS_CONTROL as f32),
@@ -609,6 +621,11 @@ pub fn secondary_button(ui: &mut Ui, text: &str) -> egui::Response {
 
 /// Quiet transparent ghost button (`#a1a1a6` text, `#232325` hover fill, `r=8`, `min_h=32`).
 pub fn ghost_button(ui: &mut Ui, text: &str) -> egui::Response {
+    ghost_button_enabled(ui, true, text)
+}
+
+/// Enabled-aware variant of [`ghost_button`] without nesting a `scope`/`add_enabled_ui`.
+pub fn ghost_button_enabled(ui: &mut Ui, enabled: bool, text: &str) -> egui::Response {
     let prev_widgets = ui.visuals().widgets.clone();
     {
         let visuals = ui.visuals_mut();
@@ -625,7 +642,8 @@ pub fn ghost_button(ui: &mut Ui, text: &str) -> egui::Response {
     let rich = RichText::new(text)
         .color(COLOR_TEXT_SECONDARY)
         .size(FONT_SMALL);
-    let resp = ui.add(
+    let resp = ui.add_enabled(
+        enabled,
         egui::Button::new(rich)
             .wrap_mode(egui::TextWrapMode::Extend)
             .corner_radius(CornerRadius::same(RADIUS_CONTROL))

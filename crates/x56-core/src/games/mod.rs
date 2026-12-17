@@ -7,6 +7,7 @@
 pub mod common;
 pub mod dcs;
 pub mod elite;
+pub mod elite_hud;
 pub mod flightgear;
 pub mod il2;
 pub mod msfs;

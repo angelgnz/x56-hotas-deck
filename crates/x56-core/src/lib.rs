@@ -18,6 +18,7 @@ pub mod profile;
 
 pub use games::dcs;
 pub use games::elite;
+pub use games::elite_hud;
 pub use games::flightgear;
 pub use games::il2;
 pub use games::msfs;
@@ -42,6 +43,13 @@ pub use games::elite::{
     BindsDocument, BindsFileInfo, CellActionLink, EdKeyChord, EliteAuditReport, EliteError,
     EliteExportOptions, EliteExportReport, EliteImportReport, EliteInstallation, ImportMode,
     Interface0Conflict, MissingKeyIssue, ModifierSlot, NativeHoldInfo, BUILTIN_TEMPLATE_BINDS,
+};
+pub use games::elite_hud::{
+    detect_edhm_installed, detect_graphics_installations, find_hud_preset, format_rgb_hex,
+    graphics_dir_from_bindings_dir, inspect_graphics_dir, parse_hud_override_xml,
+    patch_hud_override_xml, render_hud_override_xml, reset_hud_override, write_hud_override,
+    EliteGraphicsInstallation, EliteHudMatrix, EliteHudPreset, EliteHudWriteReport,
+    DEFAULT_HUD_ORANGE, ELITE_HUD_PRESETS, GRAPHICS_OVERRIDE_FILE_NAME, MATRIX_MAX, MATRIX_MIN,
 };
 pub use games::flightgear::FlightGearAdapter;
 pub use games::il2::Il2Adapter;

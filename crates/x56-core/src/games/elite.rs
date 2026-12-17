@@ -30,7 +30,7 @@ const ELITE_GAME_SLUG: &str = "elite_dangerous";
 pub const BUILTIN_TEMPLATE_BINDS: &str =
     include_str!("../../../../examples/X56DeckComplete.4.2.binds");
 
-const ED_STEAM_APP_ID: &str = "359320";
+pub(crate) const ED_STEAM_APP_ID: &str = "359320";
 
 /// Errores tipados del módulo de integración con Elite Dangerous.
 #[derive(Debug)]
@@ -784,7 +784,7 @@ struct RootHeader {
     span: ElementSpan,
 }
 
-fn map_xml_err(err: GameError) -> EliteError {
+pub(crate) fn map_xml_err(err: GameError) -> EliteError {
     match err {
         GameError::InvalidInput(msg) => {
             if msg.contains("missing <Root>") {
@@ -798,7 +798,7 @@ fn map_xml_err(err: GameError) -> EliteError {
     }
 }
 
-fn map_common_io_err(path: &Path, err: GameError) -> EliteError {
+pub(crate) fn map_common_io_err(path: &Path, err: GameError) -> EliteError {
     match err {
         GameError::Io { path, source } => EliteError::Io { path, source },
         GameError::Elite(e) => e,
@@ -3912,6 +3912,100 @@ mod tests {
         assert!(
             audit.native_binding_errors.is_empty(),
             "sin errores de binding nativo: {:?}",
+            audit.native_binding_errors
+        );
+    }
+
+    #[test]
+    fn hybrid_profile_exports_mode_switches_and_uinput_actions_onto_empty_template() {
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let toml_path = manifest_dir
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("elite_dangerous_native_hybrid.toml");
+        let prof = FullProfile::load_from_file(&toml_path).expect("load hybrid profile");
+        let bare = BindsDocument::parse(
+            r#"<Root PresetName="Bare" MajorVersion="4" MinorVersion="2" KeyboardLayout="es-ES"></Root>"#,
+        )
+        .expect("parse bare template");
+
+        let (doc, report) =
+            export_profile_to_binds(&prof, &bare, &EliteExportOptions::default()).expect("export");
+
+        assert_eq!(
+            report.unlinked_cells,
+            vec![
+                (ModeSlot::M1, "thr_h4_left".to_string()),
+                (ModeSlot::M2, "stick_pinkie".to_string()),
+                (ModeSlot::M2, "thr_h4_down".to_string()),
+            ]
+        );
+
+        let expected_keys = [
+            ("FocusLeftPanel", "1"),
+            ("FocusCommsPanel", "2"),
+            ("FocusRadarPanel", "3"),
+            ("FocusRightPanel", "4"),
+            ("GalaxyMapOpen", "LShift + M"),
+            ("SystemMapOpen", "LCtrl + M"),
+            ("OpenCodexGoToDiscovery", "LCtrl + K"),
+            ("ExplorationFSSEnter", "F1"),
+            ("Hyperspace", "J"),
+            ("ToggleFlightAssist", "Z"),
+            ("OrbitLinesToggle", "O"),
+        ];
+        for (action, expected_chord) in expected_keys {
+            let actual = doc
+                .actions
+                .get(action)
+                .and_then(|b| b.primary.as_ref())
+                .and_then(BindingSlot::as_keyboard_chord)
+                .map(|c| c.display_string());
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected_chord),
+                "acción '{action}' debe quedar con tecla '{expected_chord}'"
+            );
+        }
+
+        let expected_native = [
+            ("CycleNextPanel", "thr_scroll_fwd"),
+            ("RadarIncreaseRange", "thr_scroll_fwd"),
+            ("ExplorationFSSZoomIn", "thr_scroll_fwd"),
+            ("CyclePreviousPanel", "thr_scroll_bck"),
+            ("RadarDecreaseRange", "thr_scroll_bck"),
+            ("ExplorationFSSZoomOut", "thr_scroll_bck"),
+            ("CycleNextPage", "thr_k1_up"),
+            ("CyclePreviousPage", "thr_k1_down"),
+        ];
+        for (action, expected_btn) in expected_native {
+            let actual = doc
+                .actions
+                .get(action)
+                .and_then(|b| b.primary.as_ref())
+                .and_then(BindingSlot::as_x56_button_id);
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected_btn),
+                "acción '{action}' debe quedar en botón nativo '{expected_btn}'"
+            );
+        }
+
+        let audit = audit_profile_against_binds(&prof, &doc);
+        assert!(
+            audit.interface0_conflicts.is_empty(),
+            "sin conflictos Interfaz 0: {:?}",
+            audit.interface0_conflicts
+        );
+        assert!(
+            audit.mismatched_ed_actions.is_empty(),
+            "sin desajustes en acciones: {:?}",
+            audit.mismatched_ed_actions
+        );
+        assert!(
+            audit.native_binding_errors.is_empty(),
+            "sin errores nativos: {:?}",
             audit.native_binding_errors
         );
     }
