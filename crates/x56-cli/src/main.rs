@@ -7,12 +7,15 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use x56_core::{
     adapter_for, all_button_descriptors, all_game_descriptors, audit_profile_against_binds,
-    axis_name, catalog_for_device, detect_bindings_installations, export_profile_to_binds,
-    import_binds_into_profile, install_binds_to_dir, parse_color, BindingMode, BindsDocument,
+    axis_name, catalog_for_device, detect_bindings_installations, detect_edhm_installed,
+    detect_graphics_installations, export_profile_to_binds, find_hud_preset, format_rgb_hex,
+    import_binds_into_profile, inspect_graphics_dir, install_binds_to_dir, parse_color,
+    patch_hud_override_xml, reset_hud_override, write_hud_override, BindingMode, BindsDocument,
     ButtonDescriptor, ButtonMonitor, Calibrator, CheckStatus, CurveProfile, DeviceKind, Doctor,
-    EliteExportOptions, FullProfile, GameExportOptions, GameId, GameImportOptions, ImportMode,
-    ModeSlot, NativeBindingError, ProfileManager, ProgrammingProfile, TargetDevice, X56Descriptor,
-    X56Manager,
+    EliteExportOptions, EliteGraphicsInstallation, EliteHudMatrix, FullProfile, GameExportOptions,
+    GameId, GameImportOptions, ImportMode, ModeSlot, NativeBindingError, ProfileManager,
+    ProgrammingProfile, TargetDevice, X56Descriptor, X56Manager, ELITE_HUD_PRESETS,
+    GRAPHICS_OVERRIDE_FILE_NAME,
 };
 use x56_report::{ButtonLabelStyle, ReportFormat, ReportLanguage, ReportOptions};
 
@@ -354,6 +357,92 @@ enum EliteCommands {
         overwrite: bool,
 
         /// Simula la importación sin escribir cambios en disco
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Configura el color del HUD de Elite Dangerous vía GraphicsConfigurationOverride.xml
+    Hud {
+        #[command(subcommand)]
+        command: EliteHudCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum EliteHudCommands {
+    /// Muestra las carpetas Options/Graphics detectadas y la matriz RGB actual del HUD
+    Show {
+        /// Directorio Options/Graphics explícito (por defecto: detección automática Proton)
+        #[arg(long)]
+        graphics_dir: Option<PathBuf>,
+
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Lista los preajustes curados de matriz RGB para el HUD de Elite Dangerous
+    Presets {
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Aplica una matriz de color HUD en GraphicsConfigurationOverride.xml
+    #[command(group(clap::ArgGroup::new("hud_source").required(true).multiple(false)))]
+    Set {
+        /// ID o nombre del preajuste curado (ver `x56 elite hud presets`)
+        #[arg(long, group = "hud_source")]
+        preset: Option<String>,
+
+        /// Matriz 3x3 manual con 9 valores separados por comas o ';' (R;G;B)
+        #[arg(long, group = "hud_source", value_name = "R1,R2,R3;G1,G2,G3;B1,B2,B3")]
+        matrix: Option<String>,
+
+        /// Genera la matriz HUD a partir de un color hex/nombre (ej. "#00BFFF" o "cyan")
+        #[arg(long, group = "hud_source", value_name = "COLOR")]
+        from_rgb: Option<String>,
+
+        /// Directorio Options/Graphics explícito destino
+        #[arg(long, conflicts_with = "output")]
+        graphics_dir: Option<PathBuf>,
+
+        /// Ruta de archivo XML de salida (exportación sin instalar en Proton)
+        #[arg(short, long, conflicts_with = "graphics_dir")]
+        output: Option<PathBuf>,
+
+        /// Sincroniza también los LEDs RGB de Stick y Throttle con el color dominante del HUD
+        #[arg(long)]
+        sync_leds: bool,
+
+        /// Omite la creación de copias .bak antes de sobrescribir
+        #[arg(long)]
+        no_backup: bool,
+
+        /// Simula la escritura sin modificar archivos ni hardware
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Salida en formato JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Restaura la matriz identidad naranja original en GraphicsConfigurationOverride.xml
+    Reset {
+        /// Directorio Options/Graphics explícito destino
+        #[arg(long)]
+        graphics_dir: Option<PathBuf>,
+
+        /// Omite la creación de copias .bak antes de sobrescribir
+        #[arg(long)]
+        no_backup: bool,
+
+        /// Simula la restauración sin escribir en disco
         #[arg(long)]
         dry_run: bool,
 
@@ -794,6 +883,39 @@ fn main() -> ExitCode {
                 dry_run,
                 json,
             ),
+            EliteCommands::Hud { command } => match command {
+                EliteHudCommands::Show { graphics_dir, json } => {
+                    handle_elite_hud_show(graphics_dir.as_deref(), json)
+                }
+                EliteHudCommands::Presets { json } => handle_elite_hud_presets(json),
+                EliteHudCommands::Set {
+                    preset,
+                    matrix,
+                    from_rgb,
+                    graphics_dir,
+                    output,
+                    sync_leds,
+                    no_backup,
+                    dry_run,
+                    json,
+                } => handle_elite_hud_set(
+                    preset.as_deref(),
+                    matrix.as_deref(),
+                    from_rgb.as_deref(),
+                    graphics_dir.as_deref(),
+                    output.as_deref(),
+                    sync_leds,
+                    no_backup,
+                    dry_run,
+                    json,
+                ),
+                EliteHudCommands::Reset {
+                    graphics_dir,
+                    no_backup,
+                    dry_run,
+                    json,
+                } => handle_elite_hud_reset(graphics_dir.as_deref(), no_backup, dry_run, json),
+            },
         },
         Commands::Game { command } => match command {
             GameCommands::List { json } => handle_game_list(json),
@@ -2325,6 +2447,343 @@ fn handle_elite_import(
         "  Hold nativos intact. : {}",
         report.native_holds_preserved.len()
     );
+
+    ExitCode::SUCCESS
+}
+
+fn resolve_elite_hud_target_path(
+    graphics_dir: Option<&Path>,
+    output: Option<&Path>,
+) -> Result<(PathBuf, bool), String> {
+    if let Some(out) = output {
+        return Ok((out.to_path_buf(), detect_edhm_installed()));
+    }
+    if let Some(dir) = graphics_dir {
+        let edhm = detect_edhm_installed();
+        return Ok((dir.join(GRAPHICS_OVERRIDE_FILE_NAME), edhm));
+    }
+    let installations = detect_graphics_installations();
+    let Some(first) = installations.into_iter().next() else {
+        return Err(
+            "No se detectó carpeta Options/Graphics; especifica --graphics-dir o --output."
+                .to_string(),
+        );
+    };
+    Ok((first.override_path, first.edhm_detected))
+}
+
+fn handle_elite_hud_show(graphics_dir: Option<&Path>, json: bool) -> ExitCode {
+    let installations: Vec<EliteGraphicsInstallation> = if let Some(dir) = graphics_dir {
+        vec![inspect_graphics_dir(dir, "Manual", detect_edhm_installed())]
+    } else {
+        detect_graphics_installations()
+    };
+
+    if json {
+        let payload: Vec<serde_json::Value> = installations
+            .iter()
+            .map(|inst| {
+                let active_matrix = inst.current_matrix.unwrap_or_default();
+                let preset_id = active_matrix.matching_preset().map(|p| p.id);
+                serde_json::json!({
+                    "graphics_dir": inst.graphics_dir,
+                    "override_path": inst.override_path,
+                    "runtime_tag": inst.runtime_tag,
+                    "override_exists": inst.override_exists,
+                    "current_matrix": inst.current_matrix,
+                    "effective_matrix": active_matrix,
+                    "matching_preset": preset_id,
+                    "primary_hud_hex": format_rgb_hex(active_matrix.primary_hud_color()),
+                    "edhm_detected": inst.edhm_detected,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "[]".to_string())
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    if installations.is_empty() {
+        println!("No se detectaron carpetas Options/Graphics de Elite Dangerous (AppID 359320).");
+        println!("Usa --graphics-dir o X56_ED_GRAPHICS_DIR para indicar una ruta manual.");
+        return ExitCode::SUCCESS;
+    }
+
+    for inst in installations {
+        println!(
+            "Carpeta Graphics : {} ({})",
+            inst.graphics_dir.display(),
+            inst.runtime_tag
+        );
+        println!(
+            "Archivo override : {} [{}]",
+            inst.override_path.display(),
+            if inst.override_exists {
+                "existe"
+            } else {
+                "no creado aún"
+            }
+        );
+        let eff = inst.current_matrix.unwrap_or_default();
+        println!("Matriz activa    : {eff}");
+        if let Some(preset) = eff.matching_preset() {
+            println!(
+                "Preajuste        : {} ({}) [{}]",
+                preset.name,
+                preset.id,
+                if preset.portrait_safe {
+                    "apto para retratos"
+                } else {
+                    "tiñe retratos NPC"
+                }
+            );
+        }
+        println!(
+            "Color HUD dom.   : {}",
+            format_rgb_hex(eff.primary_hud_color())
+        );
+        if inst.edhm_detected {
+            println!(
+                "AVISO            : d3d11.dll (EDHM) detectado en la instalación; puede anular el XML."
+            );
+        }
+        println!();
+    }
+
+    ExitCode::SUCCESS
+}
+
+fn handle_elite_hud_presets(json: bool) -> ExitCode {
+    if json {
+        let payload: Vec<serde_json::Value> = ELITE_HUD_PRESETS
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "portrait_safe": p.portrait_safe,
+                    "primary_hud_hex": format_rgb_hex(p.matrix.primary_hud_color()),
+                    "matrix": p.matrix,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "[]".to_string())
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    println!("Preajustes curados de matriz HUD para Elite Dangerous:");
+    for p in ELITE_HUD_PRESETS {
+        let portrait = if p.portrait_safe {
+            "retratos OK"
+        } else {
+            "tiñe retratos"
+        };
+        println!(
+            "  • {:<18} {:<22} {}  [{portrait}]  {}",
+            p.id,
+            p.name,
+            format_rgb_hex(p.matrix.primary_hud_color()),
+            p.matrix
+        );
+    }
+
+    ExitCode::SUCCESS
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_elite_hud_set(
+    preset: Option<&str>,
+    matrix_arg: Option<&str>,
+    from_rgb: Option<&str>,
+    graphics_dir: Option<&Path>,
+    output: Option<&Path>,
+    sync_leds: bool,
+    no_backup: bool,
+    dry_run: bool,
+    json: bool,
+) -> ExitCode {
+    let matrix = if let Some(preset_query) = preset {
+        let Some(found) = find_hud_preset(preset_query) else {
+            return report_cli_error(
+                json,
+                &format!(
+                    "Preajuste HUD desconocido '{preset_query}'. Usa `x56 elite hud presets` para ver los disponibles."
+                ),
+            );
+        };
+        found.matrix
+    } else if let Some(raw_matrix) = matrix_arg {
+        match EliteHudMatrix::parse_flat(raw_matrix) {
+            Ok(m) => m,
+            Err(err) => return report_cli_error(json, &format!("Matriz HUD inválida: {err}")),
+        }
+    } else if let Some(color_str) = from_rgb {
+        let color = match parse_color(color_str) {
+            Ok(c) => c,
+            Err(err) => return report_cli_error(json, &format!("Color inválido: {err}")),
+        };
+        EliteHudMatrix::from_led_color(color)
+    } else {
+        return report_cli_error(json, "Debe indicar --preset, --matrix o --from-rgb.");
+    };
+
+    let (target_path, edhm_detected) = match resolve_elite_hud_target_path(graphics_dir, output) {
+        Ok(res) => res,
+        Err(err) => return report_cli_error(json, &err),
+    };
+
+    let primary_color = matrix.primary_hud_color();
+    let primary_hex = format_rgb_hex(primary_color);
+
+    let (backup_path, xml_preview) = if dry_run {
+        let existing = std::fs::read_to_string(&target_path).ok();
+        let preview = match patch_hud_override_xml(existing.as_deref(), matrix) {
+            Ok(x) => x,
+            Err(err) => return report_cli_error(json, &format!("Error generando XML HUD: {err}")),
+        };
+        (None, Some(preview))
+    } else {
+        match write_hud_override(&target_path, matrix, !no_backup) {
+            Ok(rep) => (rep.backup_path, None),
+            Err(err) => {
+                return report_cli_error(
+                    json,
+                    &format!("Error escribiendo {}: {err}", target_path.display()),
+                );
+            }
+        }
+    };
+
+    let mut leds_synced_count = 0usize;
+    let mut led_warning: Option<String> = None;
+    if sync_leds && !dry_run {
+        match X56Manager::set_rgb(TargetDevice::All, primary_color) {
+            Ok(0) => {
+                led_warning = Some(
+                    "No se detectaron dispositivos X56 conectados para sincronizar LEDs.".into(),
+                );
+            }
+            Ok(n) => leds_synced_count = n,
+            Err(err) => {
+                led_warning = Some(format!("No se pudo sincronizar LEDs X56: {err}"));
+            }
+        }
+    }
+
+    if json {
+        let payload = serde_json::json!({
+            "dry_run": dry_run,
+            "override_path": target_path,
+            "backup_path": backup_path,
+            "matrix": matrix,
+            "primary_hud_hex": primary_hex,
+            "edhm_detected": edhm_detected,
+            "sync_leds_requested": sync_leds,
+            "leds_synced_devices": leds_synced_count,
+            "led_warning": led_warning,
+            "xml_preview": xml_preview,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    if dry_run {
+        println!("Simulación de color HUD Elite Dangerous [DRY-RUN]");
+    } else {
+        println!("Color HUD de Elite Dangerous guardado");
+    }
+    println!("  Archivo XML    : {}", target_path.display());
+    if let Some(ref bak) = backup_path {
+        println!("  Respaldo .bak  : {}", bak.display());
+    }
+    println!("  Matriz         : {matrix}");
+    println!("  Color HUD dom. : {primary_hex}");
+    if let Some(p) = matrix.matching_preset() {
+        println!("  Preajuste      : {} ({})", p.name, p.id);
+    }
+    if sync_leds {
+        if dry_run {
+            println!("  LEDs X56       : se sincronizarían a {primary_hex}");
+        } else if leds_synced_count > 0 {
+            println!(
+                "  LEDs X56       : sincronizados a {primary_hex} ({leds_synced_count} disp.)"
+            );
+        } else if let Some(ref warn) = led_warning {
+            eprintln!("AVISO: {warn}");
+        }
+    }
+    if edhm_detected {
+        println!("  AVISO          : d3d11.dll (EDHM) detectado; puede anular el XML.");
+    }
+    println!("  Nota           : Reinicia Elite Dangerous para ver el cambio en cabina.");
+
+    ExitCode::SUCCESS
+}
+
+fn handle_elite_hud_reset(
+    graphics_dir: Option<&Path>,
+    no_backup: bool,
+    dry_run: bool,
+    json: bool,
+) -> ExitCode {
+    let (target_path, edhm_detected) = match resolve_elite_hud_target_path(graphics_dir, None) {
+        Ok(res) => res,
+        Err(err) => return report_cli_error(json, &err),
+    };
+
+    let matrix = EliteHudMatrix::default();
+    let backup_path = if dry_run {
+        let existing = std::fs::read_to_string(&target_path).ok();
+        if let Err(err) = patch_hud_override_xml(existing.as_deref(), matrix) {
+            return report_cli_error(json, &format!("Error generando XML HUD: {err}"));
+        }
+        None
+    } else {
+        match reset_hud_override(&target_path, !no_backup) {
+            Ok(rep) => rep.backup_path,
+            Err(err) => {
+                return report_cli_error(
+                    json,
+                    &format!("Error restaurando {}: {err}", target_path.display()),
+                );
+            }
+        }
+    };
+
+    if json {
+        let payload = serde_json::json!({
+            "dry_run": dry_run,
+            "override_path": target_path,
+            "backup_path": backup_path,
+            "matrix": matrix,
+            "primary_hud_hex": format_rgb_hex(matrix.primary_hud_color()),
+            "edhm_detected": edhm_detected,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    if dry_run {
+        println!("Simulación de restauración HUD Elite Dangerous [DRY-RUN]");
+    } else {
+        println!("Color HUD original de Elite Dangerous restaurado");
+    }
+    println!("  Archivo XML : {}", target_path.display());
+    if let Some(ref bak) = backup_path {
+        println!("  Respaldo    : {}", bak.display());
+    }
+    println!("  Matriz      : {matrix}");
 
     ExitCode::SUCCESS
 }
@@ -3984,6 +4443,113 @@ mod tests {
         };
         assert_eq!(handle_report(bad_args), ExitCode::FAILURE);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_elite_hud_subcommands_and_enforces_mutex() {
+        assert!(Cli::try_parse_from(["x56", "elite", "hud", "show"]).is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "hud",
+            "show",
+            "--graphics-dir",
+            "/tmp/gfx",
+            "--json"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from(["x56", "elite", "hud", "presets", "--json"]).is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "hud",
+            "set",
+            "--preset",
+            "no2o_ice_blue",
+            "--sync-leds",
+            "--dry-run"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "hud",
+            "set",
+            "--matrix",
+            "1,0,0;0,1,0;0,0,1",
+            "--output",
+            "/tmp/override.xml"
+        ])
+        .is_ok());
+        assert!(
+            Cli::try_parse_from(["x56", "elite", "hud", "set", "--from-rgb", "#7800B6"]).is_ok()
+        );
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "hud",
+            "reset",
+            "--graphics-dir",
+            "/tmp/gfx",
+            "--no-backup"
+        ])
+        .is_ok());
+
+        // `set` requires exactly one of --preset / --matrix / --from-rgb
+        assert!(Cli::try_parse_from(["x56", "elite", "hud", "set"]).is_err());
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "hud",
+            "set",
+            "--preset",
+            "default",
+            "--from-rgb",
+            "cyan"
+        ])
+        .is_err());
+        // `--graphics-dir` conflicts with `--output`
+        assert!(Cli::try_parse_from([
+            "x56",
+            "elite",
+            "hud",
+            "set",
+            "--preset",
+            "default",
+            "--graphics-dir",
+            "/tmp/gfx",
+            "--output",
+            "/tmp/out.xml"
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn elite_hud_set_show_and_reset_roundtrip_in_temp_dir() {
+        let dir = unique_dry_run_dir();
+        assert_eq!(handle_elite_hud_presets(true), ExitCode::SUCCESS);
+        assert_eq!(
+            handle_elite_hud_set(
+                Some("no2o_ice_blue"),
+                None,
+                None,
+                Some(&dir),
+                None,
+                false,
+                false,
+                false,
+                false
+            ),
+            ExitCode::SUCCESS
+        );
+        let xml_path = dir.join(GRAPHICS_OVERRIDE_FILE_NAME);
+        assert!(xml_path.is_file());
+        assert_eq!(handle_elite_hud_show(Some(&dir), true), ExitCode::SUCCESS);
+        assert_eq!(
+            handle_elite_hud_reset(Some(&dir), false, false, false),
+            ExitCode::SUCCESS
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

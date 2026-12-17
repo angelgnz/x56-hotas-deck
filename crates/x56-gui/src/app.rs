@@ -1676,6 +1676,17 @@ impl X56App {
             SimulatorsAction::BannerMessage { message, is_error } => {
                 self.top_banner_message = Some((message, is_error));
             }
+            SimulatorsAction::SyncX56LedsFromHud { color, message } => {
+                self.rgb_tab.color_rgba = [
+                    color.r as f32 / 255.0,
+                    color.g as f32 / 255.0,
+                    color.b as f32 / 255.0,
+                ];
+                self.rgb_tab
+                    .apply_color(&mut self.programming_tab.profile, &self.button_monitor);
+                self.profile_dirty = true;
+                self.top_banner_message = Some((message, false));
+            }
         }
     }
 }
@@ -1847,9 +1858,9 @@ impl eframe::App for X56App {
                     );
                 }
                 ActiveSubsystem::Simulators => {
-                    let action = self
-                        .simulators_tab
-                        .ui(ui, self.active_target_game.as_deref());
+                    let action =
+                        self.simulators_tab
+                            .ui(ui, self.active_target_game.as_deref(), active_led);
                     self.handle_simulators_action(ui.ctx(), action);
                 }
                 ActiveSubsystem::Profiles => self.render_profiles_subsystem(ui),
