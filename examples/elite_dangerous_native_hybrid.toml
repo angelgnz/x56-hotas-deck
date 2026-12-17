@@ -112,6 +112,8 @@ thr_k1_down = "joystick"
 thr_k1_up = "joystick"
 thr_ministick_push = "joystick"
 thr_rty_f_push = "joystick"
+thr_scroll_bck = "joystick"
+thr_scroll_fwd = "joystick"
 thr_sld = "joystick"
 thr_sw_2 = "joystick"
 thr_sw_3 = "joystick"
@@ -161,25 +163,52 @@ button_id = "stick_btn_d"
 name = "Seleccionar Mayor Amenaza"
 keys = ["H"]
 
+[programming.m1.cells.stick_btn_d.game_actions]
+elite_dangerous = ["SelectHighestThreat"]
+
 [programming.m1.cells.stick_h1_down]
 button_id = "stick_h1_down"
 name = "Panel de Rol (SRV / Caza)"
 keys = ["3"]
+
+[programming.m1.cells.stick_h1_down.game_actions]
+elite_dangerous = [
+    "FocusRadarPanel",
+    "FocusRadarPanel_Buggy",
+]
 
 [programming.m1.cells.stick_h1_left]
 button_id = "stick_h1_left"
 name = "Panel de Navegación"
 keys = ["1"]
 
+[programming.m1.cells.stick_h1_left.game_actions]
+elite_dangerous = [
+    "FocusLeftPanel",
+    "FocusLeftPanel_Buggy",
+]
+
 [programming.m1.cells.stick_h1_right]
 button_id = "stick_h1_right"
 name = "Panel Interno / Sistemas"
 keys = ["4"]
 
+[programming.m1.cells.stick_h1_right.game_actions]
+elite_dangerous = [
+    "FocusRightPanel",
+    "FocusRightPanel_Buggy",
+]
+
 [programming.m1.cells.stick_h1_up]
 button_id = "stick_h1_up"
 name = "Panel de Comunicaciones"
 keys = ["2"]
+
+[programming.m1.cells.stick_h1_up.game_actions]
+elite_dangerous = [
+    "FocusCommsPanel",
+    "FocusCommsPanel_Buggy",
+]
 
 [programming.m1.cells.stick_h2_down]
 button_id = "stick_h2_down"
@@ -229,6 +258,12 @@ elite_dangerous = [
 button_id = "stick_pinkie"
 name = "Alternar Asistencia de Vuelo (FA Off/On)"
 keys = ["Z"]
+
+[programming.m1.cells.stick_pinkie.game_actions]
+elite_dangerous = [
+    "ToggleFlightAssist",
+    "ToggleDriveAssist",
+]
 
 [programming.m1.cells.stick_pov_down]
 button_id = "stick_pov_down"
@@ -317,6 +352,9 @@ keys = [
     "5",
 ]
 
+[programming.m1.cells.thr_h3_down.game_actions]
+elite_dangerous = ["SetSpeed50"]
+
 [programming.m1.cells.thr_h3_left]
 button_id = "thr_h3_left"
 name = "Aproximación Suave 25%"
@@ -324,6 +362,9 @@ keys = [
     "LCtrl",
     "2",
 ]
+
+[programming.m1.cells.thr_h3_left.game_actions]
+elite_dangerous = ["SetSpeed25"]
 
 [programming.m1.cells.thr_h3_right]
 button_id = "thr_h3_right"
@@ -333,6 +374,9 @@ keys = [
     "7",
 ]
 
+[programming.m1.cells.thr_h3_right.game_actions]
+elite_dangerous = ["SetSpeed75"]
+
 [programming.m1.cells.thr_h3_up]
 button_id = "thr_h3_up"
 name = "Empuje 100% (Máximo)"
@@ -341,6 +385,9 @@ keys = [
     "0",
 ]
 
+[programming.m1.cells.thr_h3_up.game_actions]
+elite_dangerous = ["SetSpeed100"]
+
 [programming.m1.cells.thr_h4_down]
 button_id = "thr_h4_down"
 name = "Blanco Anterior"
@@ -348,6 +395,9 @@ keys = [
     "LShift",
     "F",
 ]
+
+[programming.m1.cells.thr_h4_down.game_actions]
+elite_dangerous = ["CyclePreviousTarget"]
 
 [programming.m1.cells.thr_h4_left]
 button_id = "thr_h4_left"
@@ -359,6 +409,9 @@ button_id = "thr_h4_right"
 name = "Siguiente Blanco"
 keys = ["F"]
 
+[programming.m1.cells.thr_h4_right.game_actions]
+elite_dangerous = ["CycleNextTarget"]
+
 [programming.m1.cells.thr_h4_up]
 button_id = "thr_h4_up"
 name = "Siguiente Sistema en Ruta"
@@ -366,6 +419,9 @@ keys = [
     "LCtrl",
     "T",
 ]
+
+[programming.m1.cells.thr_h4_up.game_actions]
+elite_dangerous = ["TargetNextRouteSystem"]
 
 [programming.m1.cells.thr_k1_down]
 button_id = "thr_k1_down"
@@ -376,6 +432,7 @@ keys = []
 elite_dangerous = [
     "CycleFireGroupPrevious",
     "BuggyCycleFireGroupPrevious",
+    "CyclePreviousPage",
 ]
 
 [programming.m1.cells.thr_k1_up]
@@ -387,6 +444,7 @@ keys = []
 elite_dangerous = [
     "CycleFireGroupNext",
     "BuggyCycleFireGroupNext",
+    "CycleNextPage",
 ]
 
 [programming.m1.cells.thr_ministick_push]
@@ -451,13 +509,27 @@ delay_ms = 150
 
 [programming.m1.cells.thr_scroll_bck]
 button_id = "thr_scroll_bck"
-name = "Pestaña UI Anterior"
-keys = ["Q"]
+name = "Nativo: Pestaña UI Ant. / Zoom -"
+keys = []
+
+[programming.m1.cells.thr_scroll_bck.game_actions]
+elite_dangerous = [
+    "CyclePreviousPanel",
+    "RadarDecreaseRange",
+    "ExplorationFSSZoomOut",
+]
 
 [programming.m1.cells.thr_scroll_fwd]
 button_id = "thr_scroll_fwd"
-name = "Pestaña UI Siguiente"
-keys = ["E"]
+name = "Nativo: Pestaña UI Sig. / Zoom +"
+keys = []
+
+[programming.m1.cells.thr_scroll_fwd.game_actions]
+elite_dangerous = [
+    "CycleNextPanel",
+    "RadarIncreaseRange",
+    "ExplorationFSSZoomIn",
+]
 
 [programming.m1.cells.thr_sld]
 button_id = "thr_sld"
@@ -472,12 +544,21 @@ button_id = "thr_sw_1"
 name = "Salto Hiperespacial (Motor FSD)"
 keys = ["J"]
 
+[programming.m1.cells.thr_sw_1.game_actions]
+elite_dangerous = ["Hyperspace"]
+
 [programming.m1.cells.thr_sw_10]
 button_id = "thr_sw_10"
 name = "Abrir Códice / Descubrimientos"
 keys = [
     "LCtrl",
     "K",
+]
+
+[programming.m1.cells.thr_sw_10.game_actions]
+elite_dangerous = [
+    "OpenCodexGoToDiscovery",
+    "OpenCodexGoToDiscovery_Buggy",
 ]
 
 [programming.m1.cells.thr_sw_11]
@@ -489,6 +570,12 @@ keys = [
     "Space",
 ]
 
+[programming.m1.cells.thr_sw_11.game_actions]
+elite_dangerous = [
+    "PhotoCameraToggle",
+    "PhotoCameraToggle_Buggy",
+]
+
 [programming.m1.cells.thr_sw_12]
 button_id = "thr_sw_12"
 name = "Ocultar HUD de Cámara"
@@ -498,15 +585,24 @@ keys = [
     "G",
 ]
 
+[programming.m1.cells.thr_sw_12.game_actions]
+elite_dangerous = ["FreeCamToggleHUD"]
+
 [programming.m1.cells.thr_sw_13]
 button_id = "thr_sw_13"
 name = "Fijar Compañero de Escuadrón 1"
 keys = ["F5"]
 
+[programming.m1.cells.thr_sw_13.game_actions]
+elite_dangerous = ["TargetWingman0"]
+
 [programming.m1.cells.thr_sw_14]
 button_id = "thr_sw_14"
 name = "Nav-Lock de Escuadrón"
 keys = ["F9"]
+
+[programming.m1.cells.thr_sw_14.game_actions]
+elite_dangerous = ["WingNavLock"]
 
 [programming.m1.cells.thr_sw_2]
 button_id = "thr_sw_2"
@@ -565,6 +661,13 @@ keys = [
     "M",
 ]
 
+[programming.m1.cells.thr_sw_7.game_actions]
+elite_dangerous = [
+    "GalaxyMapOpen",
+    "GalaxyMapOpen_Buggy",
+    "GalaxyMapOpen_Humanoid",
+]
+
 [programming.m1.cells.thr_sw_8]
 button_id = "thr_sw_8"
 name = "Mapa del Sistema"
@@ -573,10 +676,20 @@ keys = [
     "M",
 ]
 
+[programming.m1.cells.thr_sw_8.game_actions]
+elite_dangerous = [
+    "SystemMapOpen",
+    "SystemMapOpen_Buggy",
+    "SystemMapOpen_Humanoid",
+]
+
 [programming.m1.cells.thr_sw_9]
 button_id = "thr_sw_9"
 name = "Alternar Líneas de Órbita"
 keys = ["O"]
+
+[programming.m1.cells.thr_sw_9.game_actions]
+elite_dangerous = ["OrbitLinesToggle"]
 
 [programming.m2]
 name = "Minería, Exploración y SRV"
@@ -620,25 +733,52 @@ button_id = "stick_btn_d"
 name = "Alternar Torreta SRV / Anclajes"
 keys = ["U"]
 
+[programming.m2.cells.stick_btn_d.game_actions]
+elite_dangerous = ["ToggleBuggyTurretButton"]
+
 [programming.m2.cells.stick_h1_down]
 button_id = "stick_h1_down"
 name = "Panel de Rol (SRV / Caza)"
 keys = ["3"]
+
+[programming.m2.cells.stick_h1_down.game_actions]
+elite_dangerous = [
+    "FocusRadarPanel",
+    "FocusRadarPanel_Buggy",
+]
 
 [programming.m2.cells.stick_h1_left]
 button_id = "stick_h1_left"
 name = "Panel de Navegación"
 keys = ["1"]
 
+[programming.m2.cells.stick_h1_left.game_actions]
+elite_dangerous = [
+    "FocusLeftPanel",
+    "FocusLeftPanel_Buggy",
+]
+
 [programming.m2.cells.stick_h1_right]
 button_id = "stick_h1_right"
 name = "Panel Interno / Sistemas"
 keys = ["4"]
 
+[programming.m2.cells.stick_h1_right.game_actions]
+elite_dangerous = [
+    "FocusRightPanel",
+    "FocusRightPanel_Buggy",
+]
+
 [programming.m2.cells.stick_h1_up]
 button_id = "stick_h1_up"
 name = "Panel de Comunicaciones"
 keys = ["2"]
+
+[programming.m2.cells.stick_h1_up.game_actions]
+elite_dangerous = [
+    "FocusCommsPanel",
+    "FocusCommsPanel_Buggy",
+]
 
 [programming.m2.cells.stick_h2_down]
 button_id = "stick_h2_down"
@@ -773,20 +913,35 @@ button_id = "thr_h3_down"
 name = "Salir de FSS / DSS"
 keys = ["F2"]
 
+[programming.m2.cells.thr_h3_down.game_actions]
+elite_dangerous = [
+    "ExplorationFSSQuit",
+    "ExplorationSAAExitThirdPerson",
+]
+
 [programming.m2.cells.thr_h3_left]
 button_id = "thr_h3_left"
 name = "Cambiar Cara del Planeta (DSS)"
 keys = ["F3"]
+
+[programming.m2.cells.thr_h3_left.game_actions]
+elite_dangerous = ["ExplorationSAAChangeScannedAreaViewToggle"]
 
 [programming.m2.cells.thr_h3_right]
 button_id = "thr_h3_right"
 name = "Siguiente Género Biológico (DSS)"
 keys = ["F4"]
 
+[programming.m2.cells.thr_h3_right.game_actions]
+elite_dangerous = ["ExplorationSAANextGenus"]
+
 [programming.m2.cells.thr_h3_up]
 button_id = "thr_h3_up"
 name = "Entrar al Escáner FSS"
 keys = ["F1"]
+
+[programming.m2.cells.thr_h3_up.game_actions]
+elite_dangerous = ["ExplorationFSSEnter"]
 
 [programming.m2.cells.thr_h4_down]
 button_id = "thr_h4_down"
@@ -889,6 +1044,7 @@ keys = []
 elite_dangerous = [
     "CycleFireGroupPrevious",
     "BuggyCycleFireGroupPrevious",
+    "CyclePreviousPage",
 ]
 
 [programming.m2.cells.thr_k1_up]
@@ -900,6 +1056,7 @@ keys = []
 elite_dangerous = [
     "CycleFireGroupNext",
     "BuggyCycleFireGroupNext",
+    "CycleNextPage",
 ]
 
 [programming.m2.cells.thr_ministick_push]
@@ -926,15 +1083,32 @@ button_id = "thr_rty_g_push"
 name = "Entrar al Escáner FSS"
 keys = ["F1"]
 
+[programming.m2.cells.thr_rty_g_push.game_actions]
+elite_dangerous = ["ExplorationFSSEnter"]
+
 [programming.m2.cells.thr_scroll_bck]
 button_id = "thr_scroll_bck"
-name = "Zoom - (FSS / Radar)"
-keys = ["PageDown"]
+name = "Nativo: Pestaña UI Ant. / Zoom -"
+keys = []
+
+[programming.m2.cells.thr_scroll_bck.game_actions]
+elite_dangerous = [
+    "CyclePreviousPanel",
+    "RadarDecreaseRange",
+    "ExplorationFSSZoomOut",
+]
 
 [programming.m2.cells.thr_scroll_fwd]
 button_id = "thr_scroll_fwd"
-name = "Zoom + (FSS / Radar)"
-keys = ["PageUp"]
+name = "Nativo: Pestaña UI Sig. / Zoom +"
+keys = []
+
+[programming.m2.cells.thr_scroll_fwd.game_actions]
+elite_dangerous = [
+    "CycleNextPanel",
+    "RadarIncreaseRange",
+    "ExplorationFSSZoomIn",
+]
 
 [programming.m2.cells.thr_sld]
 button_id = "thr_sld"
@@ -949,12 +1123,22 @@ button_id = "thr_sw_1"
 name = "Escáner de Espectro Completo (FSS)"
 keys = ["F1"]
 
+[programming.m2.cells.thr_sw_1.game_actions]
+elite_dangerous = ["ExplorationFSSEnter"]
+
 [programming.m2.cells.thr_sw_10]
 button_id = "thr_sw_10"
 name = "Mapa del Sistema"
 keys = [
     "LCtrl",
     "M",
+]
+
+[programming.m2.cells.thr_sw_10.game_actions]
+elite_dangerous = [
+    "SystemMapOpen",
+    "SystemMapOpen_Buggy",
+    "SystemMapOpen_Humanoid",
 ]
 
 [programming.m2.cells.thr_sw_11]
@@ -966,10 +1150,22 @@ keys = [
     "Space",
 ]
 
+[programming.m2.cells.thr_sw_11.game_actions]
+elite_dangerous = [
+    "PhotoCameraToggle",
+    "PhotoCameraToggle_Buggy",
+]
+
 [programming.m2.cells.thr_sw_12]
 button_id = "thr_sw_12"
 name = "Asistencia de Conducción SRV / FA"
 keys = ["Z"]
+
+[programming.m2.cells.thr_sw_12.game_actions]
+elite_dangerous = [
+    "ToggleFlightAssist",
+    "ToggleDriveAssist",
+]
 
 [programming.m2.cells.thr_sw_13]
 button_id = "thr_sw_13"
@@ -979,6 +1175,9 @@ keys = [
     "5",
 ]
 
+[programming.m2.cells.thr_sw_13.game_actions]
+elite_dangerous = ["SetSpeed50"]
+
 [programming.m2.cells.thr_sw_14]
 button_id = "thr_sw_14"
 name = "Velocidad 75%"
@@ -986,6 +1185,9 @@ keys = [
     "LCtrl",
     "7",
 ]
+
+[programming.m2.cells.thr_sw_14.game_actions]
+elite_dangerous = ["SetSpeed75"]
 
 [programming.m2.cells.thr_sw_2]
 button_id = "thr_sw_2"
@@ -1044,6 +1246,9 @@ keys = [
     "R",
 ]
 
+[programming.m2.cells.thr_sw_7.game_actions]
+elite_dangerous = ["RecallDismissShip"]
+
 [programming.m2.cells.thr_sw_8]
 button_id = "thr_sw_8"
 name = "Macro: Solicitar Permiso de Aterrizaje"
@@ -1093,6 +1298,13 @@ keys = [
     "M",
 ]
 
+[programming.m2.cells.thr_sw_9.game_actions]
+elite_dangerous = [
+    "GalaxyMapOpen",
+    "GalaxyMapOpen_Buggy",
+    "GalaxyMapOpen_Humanoid",
+]
+
 [programming.s1]
 name = "Combate Táctico"
 rgb = "#F30000"
@@ -1135,6 +1347,9 @@ button_id = "stick_btn_d"
 name = "Seleccionar Mayor Amenaza Hostil"
 keys = ["H"]
 
+[programming.s1.cells.stick_btn_d.game_actions]
+elite_dangerous = ["SelectHighestThreat"]
+
 [programming.s1.cells.stick_h1_down]
 button_id = "stick_h1_down"
 name = "Subsistema Anterior"
@@ -1142,6 +1357,9 @@ keys = [
     "LShift",
     "Y",
 ]
+
+[programming.s1.cells.stick_h1_down.game_actions]
+elite_dangerous = ["CyclePreviousSubsystem"]
 
 [programming.s1.cells.stick_h1_left]
 button_id = "stick_h1_left"
@@ -1151,15 +1369,24 @@ keys = [
     "G",
 ]
 
+[programming.s1.cells.stick_h1_left.game_actions]
+elite_dangerous = ["CyclePreviousHostileTarget"]
+
 [programming.s1.cells.stick_h1_right]
 button_id = "stick_h1_right"
 name = "Siguiente Contacto Hostil"
 keys = ["G"]
 
+[programming.s1.cells.stick_h1_right.game_actions]
+elite_dangerous = ["CycleNextHostileTarget"]
+
 [programming.s1.cells.stick_h1_up]
 button_id = "stick_h1_up"
 name = "Subsistema Siguiente"
 keys = ["Y"]
+
+[programming.s1.cells.stick_h1_up.game_actions]
+elite_dangerous = ["CycleNextSubsystem"]
 
 [programming.s1.cells.stick_h2_down]
 button_id = "stick_h2_down"
@@ -1209,6 +1436,12 @@ elite_dangerous = [
 button_id = "stick_pinkie"
 name = "Maniobra Vectorial FA-Off / On"
 keys = ["Z"]
+
+[programming.s1.cells.stick_pinkie.game_actions]
+elite_dangerous = [
+    "ToggleFlightAssist",
+    "ToggleDriveAssist",
+]
 
 [programming.s1.cells.stick_pov_down]
 button_id = "stick_pov_down"
@@ -1294,20 +1527,32 @@ button_id = "thr_h3_down"
 name = "Orden Caza SLF: Regresar a Bahía"
 keys = ["KP0"]
 
+[programming.s1.cells.thr_h3_down.game_actions]
+elite_dangerous = ["OrderRequestDock"]
+
 [programming.s1.cells.thr_h3_left]
 button_id = "thr_h3_left"
 name = "Orden Caza SLF: Postura Defensiva"
 keys = ["KP1"]
+
+[programming.s1.cells.thr_h3_left.game_actions]
+elite_dangerous = ["OrderDefensiveBehaviour"]
 
 [programming.s1.cells.thr_h3_right]
 button_id = "thr_h3_right"
 name = "Orden Caza SLF: Mantener Formación"
 keys = ["KP6"]
 
+[programming.s1.cells.thr_h3_right.game_actions]
+elite_dangerous = ["OrderFollow"]
+
 [programming.s1.cells.thr_h3_up]
 button_id = "thr_h3_up"
 name = "Orden Caza SLF: Atacar mi Objetivo"
 keys = ["KP3"]
+
+[programming.s1.cells.thr_h3_up.game_actions]
+elite_dangerous = ["OrderFocusTarget"]
 
 [programming.s1.cells.thr_h4_down]
 button_id = "thr_h4_down"
@@ -1434,6 +1679,7 @@ keys = []
 elite_dangerous = [
     "CycleFireGroupPrevious",
     "BuggyCycleFireGroupPrevious",
+    "CyclePreviousPage",
 ]
 
 [programming.s1.cells.thr_k1_up]
@@ -1445,6 +1691,7 @@ keys = []
 elite_dangerous = [
     "CycleFireGroupNext",
     "BuggyCycleFireGroupNext",
+    "CycleNextPage",
 ]
 
 [programming.s1.cells.thr_ministick_push]
@@ -1481,13 +1728,27 @@ delay_ms = 350
 
 [programming.s1.cells.thr_scroll_bck]
 button_id = "thr_scroll_bck"
-name = "Pestaña UI Anterior"
-keys = ["Q"]
+name = "Nativo: Pestaña UI Ant. / Zoom -"
+keys = []
+
+[programming.s1.cells.thr_scroll_bck.game_actions]
+elite_dangerous = [
+    "CyclePreviousPanel",
+    "RadarDecreaseRange",
+    "ExplorationFSSZoomOut",
+]
 
 [programming.s1.cells.thr_scroll_fwd]
 button_id = "thr_scroll_fwd"
-name = "Pestaña UI Siguiente"
-keys = ["E"]
+name = "Nativo: Pestaña UI Sig. / Zoom +"
+keys = []
+
+[programming.s1.cells.thr_scroll_fwd.game_actions]
+elite_dangerous = [
+    "CycleNextPanel",
+    "RadarIncreaseRange",
+    "ExplorationFSSZoomIn",
+]
 
 [programming.s1.cells.thr_sld]
 button_id = "thr_sld"
@@ -1502,6 +1763,9 @@ button_id = "thr_sw_1"
 name = "Salto Hiperespacial (Motor FSD)"
 keys = ["J"]
 
+[programming.s1.cells.thr_sw_1.game_actions]
+elite_dangerous = ["Hyperspace"]
+
 [programming.s1.cells.thr_sw_10]
 button_id = "thr_sw_10"
 name = "Contramedidas Electrónicas (ECM)"
@@ -1509,6 +1773,9 @@ keys = [
     "LCtrl",
     "C",
 ]
+
+[programming.s1.cells.thr_sw_10.game_actions]
+elite_dangerous = ["ChargeECM"]
 
 [programming.s1.cells.thr_sw_11]
 button_id = "thr_sw_11"
@@ -1518,6 +1785,9 @@ keys = [
     "S",
 ]
 
+[programming.s1.cells.thr_sw_11.game_actions]
+elite_dangerous = ["ToggleButtonUpInput"]
+
 [programming.s1.cells.thr_sw_12]
 button_id = "thr_sw_12"
 name = "Neutralizador de Campo (Shutdown Field)"
@@ -1526,10 +1796,16 @@ keys = [
     "F",
 ]
 
+[programming.s1.cells.thr_sw_12.game_actions]
+elite_dangerous = ["TriggerFieldNeutraliser"]
+
 [programming.s1.cells.thr_sw_13]
 button_id = "thr_sw_13"
 name = "Fijar Blanco del Compañero"
 keys = ["F8"]
+
+[programming.s1.cells.thr_sw_13.game_actions]
+elite_dangerous = ["SelectTargetsTarget"]
 
 [programming.s1.cells.thr_sw_14]
 button_id = "thr_sw_14"
@@ -1633,12 +1909,21 @@ button_id = "thr_sw_7"
 name = "Lanzador de Señuelos (Chaff)"
 keys = ["C"]
 
+[programming.s1.cells.thr_sw_7.game_actions]
+elite_dangerous = ["FireChaffLauncher"]
+
 [programming.s1.cells.thr_sw_8]
 button_id = "thr_sw_8"
 name = "Eyector Térmico (Heat Sink)"
 keys = ["V"]
 
+[programming.s1.cells.thr_sw_8.game_actions]
+elite_dangerous = ["DeployHeatSink"]
+
 [programming.s1.cells.thr_sw_9]
 button_id = "thr_sw_9"
 name = "Batería de Escudos (SCB)"
 keys = ["B"]
+
+[programming.s1.cells.thr_sw_9.game_actions]
+elite_dangerous = ["UseShieldCell"]
